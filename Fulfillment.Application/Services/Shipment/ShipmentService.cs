@@ -269,6 +269,10 @@ public sealed class ShipmentService : IShipmentService
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        using var _ = _lockService != null
+            ? await _lockService.AcquireLockAsync($"shipment:order:{request.SubOrderId}", cancellationToken: cancellationToken)
+            : null;
+
         // Idempotency check: strictly verify if shipment already created for this SubOrder
         var existing = await _dbContext.Shipments
             .AsNoTracking()
@@ -280,7 +284,8 @@ public sealed class ShipmentService : IShipmentService
                 existing.Id,
                 existing.TrackingNumber ?? existing.GhnOrderCode ?? string.Empty,
                 $"https://fulfillment.nexus.internal/labels/{existing.Id}.pdf",
-                existing.Status.ToString());
+                existing.Status.ToString(),
+                AlreadyExisted: true);
         }
 
         // Dynamically resolve active carrier entity matching the resolver carrier code
@@ -339,7 +344,13 @@ public sealed class ShipmentService : IShipmentService
                 HeightCm: i.HeightCm ?? 10)).ToList()
             : null;
 
-        var carrierResult = await carrier.CreateShipmentAsync(
+        var existingOnCarrier = await carrier.FindByClientOrderCodeAsync(
+            request.SubOrderId.ToString(),
+            warehouse.GhnShopId,
+            cancellationToken);
+
+        var alreadyExistedOnCarrier = existingOnCarrier != null;
+        var carrierResult = existingOnCarrier ?? await carrier.CreateShipmentAsync(
             new CarrierCreateShipmentRequest(
                 InternalOrderCode: request.SubOrderId.ToString(),
                 FromAddress: fromAddress,
@@ -430,13 +441,15 @@ public sealed class ShipmentService : IShipmentService
         });
 
         _dbContext.Shipments.Add(shipment);
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        // Once the carrier has created the real shipment, persist it even if the caller disconnects/times out so webhooks can correlate it.
+        await _dbContext.SaveChangesAsync(CancellationToken.None);
 
         return new CreateShipmentResponse(
             shipment.Id,
             shipment.TrackingNumber ?? carrierResult.TrackingCode,
             carrierResult.LabelUrl ?? $"https://fulfillment.nexus.internal/labels/{shipment.Id}.pdf",
-            shipment.Status.ToString());
+            shipment.Status.ToString(),
+            AlreadyExisted: alreadyExistedOnCarrier);
     }
 
     public async Task<ConfirmReturnResponse> ConfirmReturnAsync(Guid orderId, Guid currentUserId, bool isAdmin = false, CancellationToken cancellationToken = default)

@@ -29,6 +29,8 @@ public class ShipmentServiceTests
     private sealed class FakeCarrierGateway : ICarrierGateway
     {
         public string Code => "GHN";
+        public int CreateCalls { get; private set; }
+        public CarrierCreateShipmentResult? ExistingByClientCode { get; set; }
 
         public Task<CarrierFeeCalculationResult> CalculateFeeAsync(CarrierFeeCalculationRequest request, CancellationToken cancellationToken = default)
         {
@@ -38,8 +40,14 @@ public class ShipmentServiceTests
                 ServiceCode: "GHN_STANDARD"));
         }
 
+        public Task<CarrierCreateShipmentResult?> FindByClientOrderCodeAsync(string clientOrderCode, int? shopId = null, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(ExistingByClientCode);
+        }
+
         public Task<CarrierCreateShipmentResult> CreateShipmentAsync(CarrierCreateShipmentRequest request, CancellationToken cancellationToken = default)
         {
+            CreateCalls++;
             return Task.FromResult(new CarrierCreateShipmentResult(
                 TrackingCode: "GHN_TEST_123456",
                 ShippingFee: 28000m,
@@ -335,13 +343,78 @@ public class ShipmentServiceTests
         var secondResponse = await service.CreateShipmentAsync(request);
 
         // Assert
+        firstResponse.AlreadyExisted.Should().BeFalse();
         secondResponse.Should().NotBeNull();
+        secondResponse.AlreadyExisted.Should().BeTrue();
         secondResponse.ShipmentId.Should().Be(firstResponse.ShipmentId);
         secondResponse.TrackingNumber.Should().Be(firstResponse.TrackingNumber);
 
         // Only one shipment in database
         var count = await db.Shipments.CountAsync(s => s.OrderId == subOrderId);
         count.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task CreateShipmentAsync_WhenCarrierAlreadyHasOrderByClientCode_SyncsWithoutCreatingDuplicate()
+    {
+        // Arrange
+        using var db = CreateDbContext();
+        var sellerId = Guid.NewGuid();
+        var warehouse = new Warehouse
+        {
+            Id = Guid.NewGuid(),
+            SellerId = sellerId,
+            Code = "WH_SELLER_03",
+            ProvinceId = 202, DistrictId = 1442, WardCode = "20101",
+            Name = "Warehouse",
+            IsActive = true
+        };
+        var carrier = new Carrier
+        {
+            Id = Guid.NewGuid(),
+            Code = "GHN",
+            Name = "GHN",
+            IsActive = true
+        };
+        db.Warehouses.Add(warehouse);
+        db.Carriers.Add(carrier);
+        await db.SaveChangesAsync();
+
+        var fakeCarrier = new FakeCarrierGateway
+        {
+            ExistingByClientCode = new CarrierCreateShipmentResult(
+                TrackingCode: "GHN_EXISTING_999",
+                ShippingFee: 25000m,
+                ExpectedDeliveryTime: DateTimeOffset.UtcNow.AddDays(2),
+                InitialStatus: ShipmentStatus.ReadyToPick,
+                LabelUrl: "https://labels.ghn.vn/GHN_EXISTING_999.pdf")
+        };
+        var resolver = new FakeCarrierResolver(fakeCarrier);
+        var service = new ShipmentService(db, resolver);
+
+        var subOrderId = Guid.NewGuid();
+        var request = new CreateShipmentRequest(
+            OrderId: Guid.NewGuid(),
+            SubOrderId: subOrderId,
+            SellerId: sellerId,
+            RecipientName: "Nguyen Van C",
+            RecipientPhone: "0912345678",
+            ShippingAddress: "789 Nguyen Hue, Q1",
+            ToDistrictId: 1442,
+            ToWardCode: "20101",
+            WeightInGrams: 500);
+
+        // Act
+        var response = await service.CreateShipmentAsync(request);
+
+        // Assert
+        fakeCarrier.CreateCalls.Should().Be(0);
+        response.AlreadyExisted.Should().BeTrue();
+        response.TrackingNumber.Should().Be("GHN_EXISTING_999");
+
+        var saved = await db.Shipments.SingleOrDefaultAsync(s => s.OrderId == subOrderId);
+        saved.Should().NotBeNull();
+        saved!.TrackingNumber.Should().Be("GHN_EXISTING_999");
     }
 
     [Fact]

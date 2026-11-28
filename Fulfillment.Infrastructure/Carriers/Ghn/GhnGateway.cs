@@ -316,6 +316,79 @@ public class GhnGateway : ICarrierGateway
         }
     }
 
+    public async Task<CarrierCreateShipmentResult?> FindByClientOrderCodeAsync(
+        string clientOrderCode,
+        int? shopId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(clientOrderCode) || string.IsNullOrWhiteSpace(_options.Token))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var requestMsg = new HttpRequestMessage(HttpMethod.Post, "/shiip/public-api/v2/shipping-order/detail-by-client-code")
+            {
+                Content = JsonContent.Create(new { client_order_code = clientOrderCode })
+            };
+
+            var effectiveShopId = shopId?.ToString() ?? _options.ShopId;
+            if (!string.IsNullOrWhiteSpace(effectiveShopId))
+            {
+                requestMsg.Headers.Remove("ShopId");
+                requestMsg.Headers.Add("ShopId", effectiveShopId);
+            }
+
+            var response = await _httpClient.SendAsync(requestMsg, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var ghnResponse = await response.Content.ReadFromJsonAsync<GhnApiResponse<GhnOrderDetailData>>(cancellationToken: cancellationToken);
+            if (ghnResponse == null || ghnResponse.Code != 200 || ghnResponse.Data == null || string.IsNullOrWhiteSpace(ghnResponse.Data.OrderCode))
+            {
+                return null;
+            }
+
+            var mappedStatus = MapStatus(ghnResponse.Data.Status);
+            if (mappedStatus == ShipmentStatus.Cancelled)
+            {
+                return null;
+            }
+
+            DateTimeOffset? expectedDelivery = null;
+            if (DateTimeOffset.TryParse(ghnResponse.Data.LeadTime, out var dt))
+            {
+                expectedDelivery = dt;
+            }
+
+            string? printToken = null;
+            try
+            {
+                printToken = await GetPrintTokenAsync(ghnResponse.Data.OrderCode, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to pre-fetch GHN print token for existing order {OrderCode}", ghnResponse.Data.OrderCode);
+            }
+
+            var printUrl = BuildPrintLabelUrl(ghnResponse.Data.OrderCode, printToken, "A5");
+            return new CarrierCreateShipmentResult(
+                TrackingCode: ghnResponse.Data.OrderCode,
+                ShippingFee: ghnResponse.Data.TotalFee ?? 0m,
+                ExpectedDeliveryTime: expectedDelivery ?? DateTimeOffset.UtcNow.AddDays(2),
+                InitialStatus: mappedStatus,
+                LabelUrl: printUrl);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "GHN FindByClientOrderCodeAsync failed for client_order_code {ClientOrderCode}", clientOrderCode);
+            return null;
+        }
+    }
+
     public async Task<CarrierStatusResult> GetStatusAsync(
         string trackingCode,
         CancellationToken cancellationToken = default)

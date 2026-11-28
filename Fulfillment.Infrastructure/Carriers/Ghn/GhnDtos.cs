@@ -205,6 +205,12 @@ public sealed class GhnOrderDetailData
 
     [JsonPropertyName("updated_date")]
     public string? UpdatedDate { get; set; }
+
+    [JsonPropertyName("leadtime")]
+    public string? LeadTime { get; set; }
+
+    [JsonPropertyName("total_fee")]
+    public decimal? TotalFee { get; set; }
 }
 
 public sealed class GhnCancelOrderRequest

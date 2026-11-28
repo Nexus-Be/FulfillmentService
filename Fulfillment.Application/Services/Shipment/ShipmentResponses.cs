@@ -17,7 +17,8 @@ public sealed record CreateShipmentResponse(
     Guid ShipmentId,
     string TrackingNumber,
     string LabelUrl,
-    string Status);
+    string Status,
+    bool AlreadyExisted = false);
 
 public sealed record ConfirmReturnData(
     Guid OrderId,

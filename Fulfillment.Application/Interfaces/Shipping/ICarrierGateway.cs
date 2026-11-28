@@ -19,6 +19,12 @@ public interface ICarrierGateway
 
     Task<string?> GetPrintTokenAsync(string trackingCode, CancellationToken cancellationToken = default);
 
+    Task<CarrierCreateShipmentResult?> FindByClientOrderCodeAsync(
+        string clientOrderCode,
+        int? shopId = null,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<CarrierCreateShipmentResult?>(null);
+
     Task<bool> UpdateOrderAsync(
         string trackingCode,
         string toName,
