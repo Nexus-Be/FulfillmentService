@@ -29,14 +29,21 @@ public class SimulateShipperStatusTests
     private sealed class FakeCarrierGateway : ICarrierGateway
     {
         public string Code => "GHN";
+        public int CancelCallCount { get; private set; }
+        public ShipmentStatus ReportedStatus { get; set; } = ShipmentStatus.InTransit;
+        public string ReportedRawStatus { get; set; } = "delivering";
+
         public Task<CarrierFeeCalculationResult> CalculateFeeAsync(CarrierFeeCalculationRequest request, CancellationToken cancellationToken = default) =>
             Task.FromResult(new CarrierFeeCalculationResult(28000m, DateTimeOffset.UtcNow.AddDays(2), "GHN_STANDARD"));
         public Task<CarrierCreateShipmentResult> CreateShipmentAsync(CarrierCreateShipmentRequest request, CancellationToken cancellationToken = default) =>
             Task.FromResult(new CarrierCreateShipmentResult("GHN_TEST", 28000m, DateTimeOffset.UtcNow.AddDays(2), ShipmentStatus.ReadyToPick, "https://labels.example.com"));
         public Task<CarrierStatusResult> GetStatusAsync(string trackingCode, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new CarrierStatusResult(trackingCode, ShipmentStatus.InTransit, "delivering", "In delivery", DateTimeOffset.UtcNow));
-        public Task<CarrierCancelResult> CancelAsync(string trackingCode, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new CarrierCancelResult(trackingCode, true, "Success"));
+            Task.FromResult(new CarrierStatusResult(trackingCode, ReportedStatus, ReportedRawStatus, "Carrier Status", DateTimeOffset.UtcNow));
+        public Task<CarrierCancelResult> CancelAsync(string trackingCode, CancellationToken cancellationToken = default)
+        {
+            CancelCallCount++;
+            return Task.FromResult(new CarrierCancelResult(trackingCode, true, "Success"));
+        }
         public Task<string?> GetPrintTokenAsync(string trackingCode, CancellationToken cancellationToken = default) =>
             Task.FromResult<string?>("mock_token");
         public ShipmentStatus MapStatus(string rawCarrierStatus) => ShipmentStatus.ReadyToPick;
@@ -391,111 +398,57 @@ public class SimulateShipperStatusTests
     }
 
     [Fact]
-    public async Task GetCarrierLiveStatus_WhenAvailable_ReturnsLiveGhnStatus_AndCalculatesSyncState()
+    public async Task SimulateShipperStatus_WhenCancelledOrReturning_DoesNotCallCarrierGateway()
     {
-        // Arrange
+        // Arrange: Simulation is strictly internal; carrier gateway is not touched even for Cancel/Return.
         using var db = CreateDbContext();
-        var tracking = "GHN_LIVE_001";
-        await SeedShipmentAsync(db, tracking, ShipmentStatus.InTransit);
+        var tracking = "GHN_SIM_NOGHN_001";
+        await SeedShipmentAsync(db, tracking, ShipmentStatus.ReadyToPick);
 
         var fakeCarrier = new FakeCarrierGateway();
         var resolver = new FakeCarrierResolver(fakeCarrier);
         var service = new ShipmentService(db, resolver);
 
-        // Act
-        var overview = await service.GetCarrierLiveStatusAsync(tracking, isAdminOrStaff: true);
-
-        // Assert
-        overview.Should().NotBeNull();
-        overview.TrackingNumber.Should().Be(tracking);
-        overview.SystemShipmentStatus.Should().Be("InTransit");
-        overview.ExpectedSubOrderStatus.Should().Be("Shipped");
-        overview.CarrierStatus.IsAvailable.Should().BeTrue();
-        overview.CarrierStatus.RawStatus.Should().Be("delivering");
-        overview.CarrierStatus.MappedStatus.Should().Be("InTransit");
-        overview.IsSynchronized.Should().BeTrue();
-        overview.SyncMessage.Should().Contain("synchronized");
-    }
-
-    [Fact]
-    public async Task SwitchCarrierStatus_WhenCancel_UpdatesGhn_AndTransitionsLocalShipment()
-    {
-        // Arrange
-        using var db = CreateDbContext();
-        var tracking = "GHN_SWITCH_CANCEL_001";
-        await SeedShipmentAsync(db, tracking, ShipmentStatus.ReadyToPick);
-
-        var commerce = new FakeCommerceWebhookClient();
-        var outbox = new DeliveryNotificationOutbox(db, commerce, new Microsoft.Extensions.Logging.Abstractions.NullLogger<DeliveryNotificationOutbox>());
-        var notif = new FakeNotificationClient();
-        var fakeCarrier = new FakeCarrierGateway();
-        var resolver = new FakeCarrierResolver(fakeCarrier);
-        var service = new ShipmentService(db, resolver, outbox: outbox, notificationClient: notif);
-
-        var request = new SwitchCarrierStatusRequest(
-            Status: "cancel",
+        var request = new SimulateShipperStatusRequest(
             TrackingNumber: tracking,
-            ReasonCode: "BUYER_REQUESTED",
-            Reason: "Customer changed mind");
+            Status: "cancel",
+            Description: "Admin cancelled simulation");
 
         // Act
-        var response = await service.SwitchCarrierStatusAsync(request, isAdminOrStaff: true);
+        var response = await service.SimulateShipperStatusAsync(request);
 
         // Assert
         response.Should().NotBeNull();
         response.IsSuccess.Should().BeTrue();
         response.CurrentStatus.Should().Be("Cancelled");
-        response.GhnStatus.Should().Be("cancel");
+        fakeCarrier.CancelCallCount.Should().Be(0, "simulation must not call carrier remote cancel");
 
-        var updated = await db.Shipments.Include(s => s.Events).FirstAsync(s => s.TrackingNumber == tracking);
-        updated.Status.Should().Be(ShipmentStatus.Cancelled);
-        updated.Events.Should().Contain(e => e.ExternalEventId == "ghn_switch_status" && e.CarrierStatus == "cancel");
-    }
-
-    [Fact]
-    public async Task SwitchCarrierStatus_WhenUnsupportedStatus_ThrowsValidationException()
-    {
-        // Arrange
-        using var db = CreateDbContext();
-        var tracking = "GHN_SWITCH_UNSUPP_001";
-        await SeedShipmentAsync(db, tracking, ShipmentStatus.ReadyToPick);
-
-        var service = new ShipmentService(db, new FakeCarrierResolver(new FakeCarrierGateway()));
-
-        var request = new SwitchCarrierStatusRequest(
-            Status: "delivering",
-            TrackingNumber: tracking);
-
-        // Act
-        var act = async () => await service.SwitchCarrierStatusAsync(request, isAdminOrStaff: true);
-
-        // Assert
-        await act.Should().ThrowAsync<BusinessRuleValidationException>()
-            .Where(e => e.ErrorCode == "GHN_UNSUPPORTED_STATUS_TRANSITION");
-    }
-
-    [Fact]
-    public async Task SyncStatusByTrackingNumber_WhenForwardStatus_UpdatesShipmentAndNotifiesCommerce()
-    {
-        // Arrange
-        using var db = CreateDbContext();
-        var tracking = "GHN_SYNC_TRACKING_001";
-        await SeedShipmentAsync(db, tracking, ShipmentStatus.ReadyToPick);
-
-        var commerce = new FakeCommerceWebhookClient();
-        var outbox = new DeliveryNotificationOutbox(db, commerce, new Microsoft.Extensions.Logging.Abstractions.NullLogger<DeliveryNotificationOutbox>());
-        var notif = new FakeNotificationClient();
-        var fakeCarrier = new FakeCarrierGateway();
-        var resolver = new FakeCarrierResolver(fakeCarrier);
-        var service = new ShipmentService(db, resolver, outbox: outbox, notificationClient: notif);
-
-        // Act
-        var dto = await service.SyncStatusByTrackingNumberAsync(tracking, isAdminOrStaff: true);
-
-        // Assert
-        dto.Should().NotBeNull();
-        dto.Status.Should().Be("InTransit"); // FakeCarrier returns InTransit
         var updated = await db.Shipments.FirstAsync(s => s.TrackingNumber == tracking);
-        updated.Status.Should().Be(ShipmentStatus.InTransit);
+        updated.Status.Should().Be(ShipmentStatus.Cancelled);
+    }
+
+    [Fact]
+    public async Task SyncStatus_WhenCarrierStatusIsBehind_DoesNotRollbackSimulatedStatus()
+    {
+        // Arrange: Shipment was simulated to Delivered; carrier live status is still ready_to_pick.
+        using var db = CreateDbContext();
+        var tracking = "GHN_SYNC_BEHIND_001";
+        var shipment = await SeedShipmentAsync(db, tracking, ShipmentStatus.Delivered);
+
+        var fakeCarrier = new FakeCarrierGateway
+        {
+            ReportedStatus = ShipmentStatus.ReadyToPick,
+            ReportedRawStatus = "ready_to_pick"
+        };
+        var resolver = new FakeCarrierResolver(fakeCarrier);
+        var service = new ShipmentService(db, resolver);
+
+        // Act: SyncStatus should respect forward-only lifecycle and not downgrade Delivered to ReadyToPick.
+        var dto = await service.SyncStatusAsync(shipment.Id, isAdminOrStaff: true);
+
+        // Assert
+        dto.Status.Should().Be("Delivered");
+        var reloaded = await db.Shipments.FirstAsync(s => s.Id == shipment.Id);
+        reloaded.Status.Should().Be(ShipmentStatus.Delivered);
     }
 }

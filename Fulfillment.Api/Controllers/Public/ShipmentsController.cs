@@ -186,30 +186,6 @@ public class ShipmentsController : ControllerBase
         return Ok(shipment);
     }
 
-    /// <summary>Synchronizes latest shipment status directly from GHN carrier gateway by tracking code.</summary>
-    [HttpPost("tracking/{trackingNumber}/sync-status")]
-    [RequireRole("seller", "admin", "staff")]
-    public async Task<ActionResult<ShipmentDto>> SyncStatusByTracking([FromRoute] string trackingNumber, CancellationToken ct)
-    {
-        var userId = this.GetUserId() ?? Guid.Empty;
-        var isAdminOrStaff = this.IsAdmin() || this.IsStaff();
-        var shipment = await _shipmentService.SyncStatusByTrackingNumberAsync(trackingNumber, userId, isAdminOrStaff, ct);
-        return Ok(shipment);
-    }
-
-    /// <summary>Inspects and compares live carrier (GHN) status side-by-side with local shipment and sub-order status.</summary>
-    [HttpGet("{trackingNumber}/carrier-status")]
-    [RequireRole("seller", "admin", "staff")]
-    public async Task<ActionResult<ShipmentStatusOverviewResponse>> GetCarrierStatus(
-        [FromRoute] string trackingNumber,
-        CancellationToken ct)
-    {
-        var userId = this.GetUserId() ?? Guid.Empty;
-        var isAdminOrStaff = this.IsAdmin() || this.IsStaff();
-        var result = await _shipmentService.GetCarrierLiveStatusAsync(trackingNumber, userId, isAdminOrStaff, ct);
-        return Ok(result);
-    }
-
     /// <summary>
     /// [P2-07] Seller confirms received returned parcel and automatically restores inventory stock.
     /// </summary>
@@ -224,26 +200,12 @@ public class ShipmentsController : ControllerBase
         return Ok(result);
     }
 
-    /// <summary>Switches shipment status on carrier platform (GHN-first) and synchronizes to local system only upon carrier confirmation.</summary>
-    [HttpPost("{trackingNumber}/switch-carrier-status")]
-    [RequireRole("seller", "admin", "staff")]
-    public async Task<ActionResult<SwitchCarrierStatusResponse>> SwitchCarrierStatus(
-        [FromRoute] string trackingNumber,
-        [FromBody] SwitchCarrierStatusRequest request,
-        CancellationToken ct)
-    {
-        var userId = this.GetUserId() ?? Guid.Empty;
-        var isAdminOrStaff = this.IsAdmin() || this.IsStaff();
-        var result = await _shipmentService.SwitchCarrierStatusAsync(request, trackingNumber, userId, isAdminOrStaff, ct);
-        return Ok(result);
-    }
-
     /// <summary>
-    /// Simulates courier/shipper status milestone updates for sandbox testing (System-first).
+    /// Simulates courier/shipper status milestone updates in local system (admin webhook simulation).
     /// Updates shipment lifecycle, logs events and audit logs, and dispatches updates to Commerce and Notification services.
     /// </summary>
     [HttpPost("{trackingNumber}/simulate-shipper-status")]
-    [RequireRole("seller", "admin", "staff")]
+    [RequireRole("admin", "staff")]
     public async Task<IActionResult> SimulateShipperStatus(
         [FromRoute] string? trackingNumber,
         [FromBody] SimulateShipperStatusRequest request,

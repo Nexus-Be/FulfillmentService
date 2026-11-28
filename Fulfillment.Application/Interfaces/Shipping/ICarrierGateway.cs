@@ -17,12 +17,6 @@ public interface ICarrierGateway
 
     Task<CarrierCancelResult> CancelAsync(string trackingCode, CancellationToken cancellationToken = default);
 
-    Task<CarrierSwitchStatusResult> ReturnAsync(string trackingCode, CancellationToken cancellationToken = default)
-        => Task.FromResult(new CarrierSwitchStatusResult(trackingCode, true, "Returned", "return"));
-
-    Task<CarrierSwitchStatusResult> StoringAsync(string trackingCode, CancellationToken cancellationToken = default)
-        => Task.FromResult(new CarrierSwitchStatusResult(trackingCode, true, "Storing", "storing"));
-
     Task<string?> GetPrintTokenAsync(string trackingCode, CancellationToken cancellationToken = default);
 
     Task<CarrierCreateShipmentResult?> FindByClientOrderCodeAsync(
