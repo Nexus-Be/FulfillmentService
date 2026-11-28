@@ -72,7 +72,8 @@ public class ShipmentsController : ControllerBase
     [AllowAnonymous]
     public IActionResult GetSimulatorPrintLabel([FromQuery] string tracking, [FromQuery] string? pageSize = "A5")
     {
-        var safeTracking = !string.IsNullOrWhiteSpace(tracking) ? tracking : "SIM-DEMO-001";
+        var safeTracking = System.Net.WebUtility.HtmlEncode(!string.IsNullOrWhiteSpace(tracking) ? tracking : "SIM-DEMO-001");
+        var safePageSize = System.Net.WebUtility.HtmlEncode(!string.IsNullOrWhiteSpace(pageSize) ? pageSize : "A5");
         var html = $@"<!DOCTYPE html>
 <html>
 <head>
@@ -98,7 +99,7 @@ public class ShipmentsController : ControllerBase
                 <span class=""badge"">VẬN ĐƠN MÔ PHỎNG (SIMULATOR)</span>
             </div>
             <div style=""text-align: right; font-size: 13px; color: #64748b;"">
-                <div>Khổ in: <strong style=""color: #0f172a;"">{pageSize ?? "A5"}</strong></div>
+                <div>Khổ in: <strong style=""color: #0f172a;"">{safePageSize}</strong></div>
                 <div>Ngày in: {DateTime.Now:dd/MM/yyyy HH:mm}</div>
             </div>
         </div>

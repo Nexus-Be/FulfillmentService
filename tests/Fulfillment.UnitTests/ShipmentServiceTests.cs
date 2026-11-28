@@ -418,6 +418,60 @@ public class ShipmentServiceTests
     }
 
     [Fact]
+    public async Task CreateShipmentAsync_WhenSimulatorAndSellerHasNoWarehouse_SucceedsWithoutNullReference()
+    {
+        // Arrange
+        using var db = CreateDbContext();
+        var fallbackWarehouse = new Warehouse
+        {
+            Id = Guid.NewGuid(),
+            SellerId = Guid.NewGuid(),
+            Code = "WH_CENTRAL",
+            ProvinceId = 201, DistrictId = 1442, WardCode = "20101",
+            Name = "Central Warehouse",
+            IsActive = true
+        };
+        var simCarrier = new Carrier
+        {
+            Id = Guid.NewGuid(),
+            Code = "SIMULATOR",
+            Name = "Nexus Simulator Express",
+            IsActive = true
+        };
+        db.Warehouses.Add(fallbackWarehouse);
+        db.Carriers.Add(simCarrier);
+        await db.SaveChangesAsync();
+
+        var service = new ShipmentService(db, new FakeCarrierResolver(new Fulfillment.Infrastructure.Carriers.Simulator.SimulatorGateway()));
+
+        var sellerWithoutWarehouse = Guid.NewGuid();
+        var subOrderId = Guid.NewGuid();
+        var request = new CreateShipmentRequest(
+            OrderId: Guid.NewGuid(),
+            SubOrderId: subOrderId,
+            SellerId: sellerWithoutWarehouse,
+            RecipientName: "Buyer Test",
+            RecipientPhone: "0912345678",
+            ShippingAddress: "123 Le Loi, Q1",
+            ToDistrictId: 1442,
+            ToWardCode: "20101",
+            WeightInGrams: 500,
+            CarrierCode: "SIMULATOR");
+
+        // Act
+        var response = await service.CreateShipmentAsync(request);
+
+        // Assert
+        response.Should().NotBeNull();
+        response.TrackingNumber.Should().StartWith("SIM-");
+        response.AlreadyExisted.Should().BeFalse();
+
+        var saved = await db.Shipments.SingleOrDefaultAsync(s => s.OrderId == subOrderId);
+        saved.Should().NotBeNull();
+        saved!.WarehouseId.Should().Be(fallbackWarehouse.Id);
+    }
+
+    [Fact]
     public async Task CreateShipmentAsync_WhenNoWarehouseExists_ThrowsEntityNotFoundException()
     {
         // Arrange

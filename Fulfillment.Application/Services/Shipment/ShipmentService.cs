@@ -1,4 +1,4 @@
-namespace Fulfillment.Application.Services.Shipment;
+﻿namespace Fulfillment.Application.Services.Shipment;
 
 using System;
 using System.Collections.Generic;
@@ -315,7 +315,8 @@ public sealed class ShipmentService : IShipmentService
         if (!effectiveWarehouseId.HasValue || effectiveWarehouseId.Value == Guid.Empty)
         {
             var anyWarehouse = await _dbContext.Warehouses.FirstOrDefaultAsync(cancellationToken);
-            effectiveWarehouseId = anyWarehouse?.Id ?? Guid.NewGuid();
+            effectiveWarehouseId = anyWarehouse?.Id
+                ?? throw new EntityNotFoundException("WAREHOUSE_NOT_FOUND", "Any active warehouse", request.SellerId);
         }
 
         // Construct sender warehouse address (Fix Bug 1: take real warehouse ContactPhone and DistrictId)
@@ -346,7 +347,7 @@ public sealed class ShipmentService : IShipmentService
 
         var existingOnCarrier = await carrier.FindByClientOrderCodeAsync(
             request.SubOrderId.ToString(),
-            warehouse.GhnShopId,
+            warehouse?.GhnShopId,
             cancellationToken);
 
         var alreadyExistedOnCarrier = existingOnCarrier != null;

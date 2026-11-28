@@ -64,7 +64,7 @@ public class SimulatorGateway : ICarrierGateway
             TrackingCode: trackingCode,
             Status: ShipmentStatus.ReadyToPick,
             RawStatus: "ready_to_pick",
-            Description: "Đơn hàng mô phỏng đã sẵn sàng bàn giao cho bưu tá.",
+            Description: "Simulated shipment is ready for courier pickup.",
             UpdatedAt: DateTimeOffset.UtcNow);
 
         return Task.FromResult(result);
@@ -79,7 +79,7 @@ public class SimulatorGateway : ICarrierGateway
         var result = new CarrierCancelResult(
             TrackingCode: trackingCode,
             Success: true,
-            Message: "Đã hủy vận đơn mô phỏng thành công.");
+            Message: "Simulated shipment cancelled successfully.");
 
         return Task.FromResult(result);
     }
