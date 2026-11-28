@@ -52,7 +52,15 @@ public sealed record SimulateShipperStatusRequest(
     string? ReasonCode = null,
     string? Reason = null,
     string? PodUrl = null,
-    bool Force = false);
+    bool Force = false,
+    string? Strategy = "SystemFirst");
+
+public sealed record SwitchCarrierStatusRequest(
+    [Required] string Status,
+    string? TrackingNumber = null,
+    string? ReasonCode = null,
+    string? Reason = null,
+    string? Note = null);
 
 public sealed record CancelShipmentRequest(
     string? Reason = null);

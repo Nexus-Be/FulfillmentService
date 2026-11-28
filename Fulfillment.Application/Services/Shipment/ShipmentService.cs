@@ -846,7 +846,6 @@ public sealed class ShipmentService : IShipmentService
             .Include(s => s.Items)
             .Include(s => s.Events)
             .Include(s => s.Warehouse)
-            .Include(s => s.Carrier)
             .FirstOrDefaultAsync(s => s.Id == shipmentId, cancellationToken)
             ?? throw new EntityNotFoundException("SHIPMENT_NOT_FOUND", "Shipment", shipmentId);
 
@@ -863,9 +862,35 @@ public sealed class ShipmentService : IShipmentService
             .Include(s => s.Items)
             .Include(s => s.Events)
             .Include(s => s.Warehouse)
-            .Include(s => s.Carrier)
             .FirstOrDefaultAsync(s => s.OrderId == orderId, cancellationToken)
             ?? throw new EntityNotFoundException("SHIPMENT_NOT_FOUND", "Shipment for Order", orderId);
+
+        return await SyncStatusCoreAsync(shipment, cancellationToken);
+    }
+
+    public async Task<ShipmentDto> SyncStatusByTrackingNumberAsync(
+        string trackingNumber,
+        Guid currentUserId = default,
+        bool isAdminOrStaff = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(trackingNumber);
+        var trimmed = trackingNumber.Trim();
+        var trimmedLower = trimmed.ToLowerInvariant();
+
+        var shipment = await _dbContext.Shipments
+            .Include(s => s.Items)
+            .Include(s => s.Events)
+            .Include(s => s.Warehouse)
+            .FirstOrDefaultAsync(s => s.TrackingNumber == trimmed ||
+                                      (s.TrackingNumber != null && s.TrackingNumber.ToLower() == trimmedLower) ||
+                                      s.GhnOrderCode == trimmed ||
+                                      (s.GhnOrderCode != null && s.GhnOrderCode.ToLower() == trimmedLower) ||
+                                      (s.SubOrderNo != null && s.SubOrderNo.ToLower() == trimmedLower),
+                                 cancellationToken)
+            ?? throw new EntityNotFoundException("SHIPMENT_NOT_FOUND", "Shipment for Tracking", trackingNumber);
+
+        ValidateShipmentAccess(shipment, currentUserId, isAdminOrStaff);
 
         return await SyncStatusCoreAsync(shipment, cancellationToken);
     }
@@ -880,16 +905,20 @@ public sealed class ShipmentService : IShipmentService
             return MapToDto(shipment);
         }
 
-        var gateway = _carrierResolver.Get(shipment.Carrier?.Code);
+        var carrier = shipment.Carrier ?? (shipment.CarrierId != Guid.Empty
+            ? await _dbContext.Carriers.AsNoTracking().FirstOrDefaultAsync(c => c.Id == shipment.CarrierId, cancellationToken)
+            : null);
+        var gateway = _carrierResolver.Get(carrier?.Code);
         var statusResult = await gateway.GetStatusAsync(trackingCode, cancellationToken);
 
         if (ShipmentStatusTransitions.IsForward(shipment.Status, statusResult.Status))
         {
+            var previousStatus = shipment.Status;
             shipment.Status = statusResult.Status;
             shipment.UpdatedAt = DateTimeOffset.UtcNow;
             if (statusResult.Status == ShipmentStatus.Delivered)
             {
-                shipment.DeliveredAt = statusResult.UpdatedAt;
+                shipment.DeliveredAt = statusResult.UpdatedAt ?? DateTimeOffset.UtcNow;
             }
 
             shipment.Events.Add(new ShipmentEvent
@@ -902,7 +931,71 @@ public sealed class ShipmentService : IShipmentService
                 WarehouseName = shipment.Warehouse?.Name
             });
 
+            var notify = ShouldNotifyCommerce(statusResult.Status);
+            string? commerceStatusNotified = null;
+            WebhookAuditLog? auditLog = null;
+
+            if (notify)
+            {
+                commerceStatusNotified = MapCommerceStatus(statusResult.Status);
+                auditLog = new WebhookAuditLog
+                {
+                    OrderCode = shipment.TrackingNumber ?? trackingCode,
+                    ClientOrderCode = shipment.OrderId.ToString(),
+                    EventType = "carrier_sync_status",
+                    Status = statusResult.RawStatus,
+                    RawJson = JsonSerializer.Serialize(statusResult),
+                    ReceivedAt = DateTimeOffset.UtcNow,
+                    IsProcessed = true,
+                    ProcessMessage = $"Status synchronized from carrier '{previousStatus}' to '{statusResult.Status}'.",
+                    NotifyOrderId = shipment.OrderId,
+                    NotifyStatus = commerceStatusNotified,
+                    NotifyTrackingNumber = shipment.TrackingNumber ?? trackingCode,
+                    NotifyDescription = statusResult.Description ?? $"Synchronized status: {statusResult.Status}",
+                    CommerceNotifyAttempts = 0,
+                    CommerceNotifyNextRetryAt = DateTimeOffset.UtcNow.Add(DeliveryNotificationOutbox.FirstRetryDelay)
+                };
+                _dbContext.WebhookAuditLogs.Add(auditLog);
+            }
+
             await _dbContext.SaveChangesAsync(cancellationToken);
+
+            if (notify && _outbox != null && auditLog != null)
+            {
+                try
+                {
+                    await _outbox.TrySendAsync(auditLog, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogWarning(ex, "Failed to dispatch outbox notification to CommerceService for Order {OrderId} during status sync", shipment.OrderId);
+                }
+
+                if (_notificationClient != null)
+                {
+                    try
+                    {
+                        var alertRequest = new DeliveryAlertRequest
+                        {
+                            OrderId = shipment.OrderId,
+                            ShipmentId = shipment.Id,
+                            ShopId = shipment.Warehouse?.SellerId ?? shipment.WarehouseId,
+                            BuyerUserId = shipment.BuyerId ?? Guid.Empty,
+                            SellerUserId = shipment.Warehouse?.SellerId ?? shipment.CreatedBy,
+                            TrackingNumber = shipment.TrackingNumber ?? trackingCode,
+                            Status = commerceStatusNotified!,
+                            Note = statusResult.Description,
+                            WarehouseName = shipment.Warehouse?.Name,
+                            OccurredAt = DateTimeOffset.UtcNow
+                        };
+                        await _notificationClient.SendDeliveryAlertAsync(alertRequest, cancellationToken);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogWarning(ex, "Failed to dispatch delivery alert to NotificationService for Order {OrderId} during status sync", shipment.OrderId);
+                    }
+                }
+            }
         }
 
         return MapToDto(shipment);
@@ -1225,6 +1318,74 @@ public sealed class ShipmentService : IShipmentService
             }
         }
 
+        // Best-effort carrier gateway synchronization if an active tracking code exists
+        GhnSyncAttemptResult? ghnSyncResult = null;
+        var trackingForGhn = shipment.GhnOrderCode ?? shipment.TrackingNumber;
+        if (!string.IsNullOrWhiteSpace(trackingForGhn))
+        {
+            try
+            {
+                var carrierEntity = shipment.Carrier ?? (shipment.CarrierId != Guid.Empty
+                    ? await _dbContext.Carriers.AsNoTracking().FirstOrDefaultAsync(c => c.Id == shipment.CarrierId, cancellationToken)
+                    : null);
+                var carrierCode = carrierEntity?.Code ?? "GHN";
+                var gateway = _carrierResolver.Get(carrierCode);
+
+                if (targetStatus == ShipmentStatus.Cancelled)
+                {
+                    var cancelRes = await gateway.CancelAsync(trackingForGhn, cancellationToken);
+                    ghnSyncResult = new GhnSyncAttemptResult(
+                        Attempted: true,
+                        Success: cancelRes.Success,
+                        Message: cancelRes.Message,
+                        GhnStatus: "cancel");
+                }
+                else if (targetStatus is ShipmentStatus.Returning or ShipmentStatus.Returned)
+                {
+                    var returnRes = await gateway.ReturnAsync(trackingForGhn, cancellationToken);
+                    ghnSyncResult = new GhnSyncAttemptResult(
+                        Attempted: true,
+                        Success: returnRes.Success,
+                        Message: returnRes.Message,
+                        GhnStatus: "return");
+                }
+                else if (targetStatus == ShipmentStatus.Packed)
+                {
+                    var storingRes = await gateway.StoringAsync(trackingForGhn, cancellationToken);
+                    ghnSyncResult = new GhnSyncAttemptResult(
+                        Attempted: true,
+                        Success: storingRes.Success,
+                        Message: storingRes.Message,
+                        GhnStatus: "storing");
+                }
+                else
+                {
+                    ghnSyncResult = new GhnSyncAttemptResult(
+                        Attempted: false,
+                        Success: false,
+                        Message: $"Carrier API does not support remote status switching for '{targetStatus}'. Local system updated successfully.",
+                        GhnStatus: null);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Best-effort GHN status update for tracking {TrackingCode} threw error: {Message}", trackingForGhn, ex.Message);
+                ghnSyncResult = new GhnSyncAttemptResult(
+                    Attempted: true,
+                    Success: false,
+                    Message: $"Carrier sync call failed: {ex.Message}. Local system updated successfully.",
+                    GhnStatus: null);
+            }
+        }
+        else
+        {
+            ghnSyncResult = new GhnSyncAttemptResult(
+                Attempted: false,
+                Success: false,
+                Message: "Shipment has no active carrier tracking code; only system status was updated.",
+                GhnStatus: null);
+        }
+
         return new SimulateShipperStatusResponse(
             TrackingNumber: shipment.TrackingNumber ?? effectiveTracking,
             OrderId: shipment.OrderId,
@@ -1232,6 +1393,317 @@ public sealed class ShipmentService : IShipmentService
             CurrentStatus: targetStatus.ToString(),
             CommerceStatusNotified: commerceStatusNotified,
             IsSuccess: true,
-            Message: $"Shipment status successfully transitioned from '{previousStatus}' to '{targetStatus}'.");
+            Message: $"Shipment status successfully transitioned from '{previousStatus}' to '{targetStatus}'.",
+            GhnSync: ghnSyncResult);
     }
+
+    public async Task<ShipmentStatusOverviewResponse> GetCarrierLiveStatusAsync(
+        string identifier,
+        Guid currentUserId = default,
+        bool isAdminOrStaff = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(identifier))
+        {
+            throw new BusinessRuleValidationException("VAL_INVALID_INPUT", "Tracking number or shipment identifier is required.", 400);
+        }
+
+        var trimmed = identifier.Trim();
+        var trimmedLower = trimmed.ToLowerInvariant();
+        var isGuid = Guid.TryParse(trimmed, out var guidVal);
+
+        var shipment = await _dbContext.Shipments
+            .AsNoTracking()
+            .Include(s => s.Warehouse)
+            .FirstOrDefaultAsync(s => s.TrackingNumber == trimmed ||
+                                      (s.TrackingNumber != null && s.TrackingNumber.ToLower() == trimmedLower) ||
+                                      s.GhnOrderCode == trimmed ||
+                                      (s.GhnOrderCode != null && s.GhnOrderCode.ToLower() == trimmedLower) ||
+                                      (s.SubOrderNo != null && s.SubOrderNo.ToLower() == trimmedLower) ||
+                                      s.ClientOrderCode == trimmed ||
+                                      (isGuid && (s.OrderId == guidVal || s.Id == guidVal)),
+                                 cancellationToken)
+            ?? throw new EntityNotFoundException("SHIPMENT_NOT_FOUND", "Shipment", identifier);
+
+        ValidateShipmentAccess(shipment, currentUserId, isAdminOrStaff);
+
+        var effectiveTracking = shipment.GhnOrderCode ?? shipment.TrackingNumber;
+        CarrierLiveStatusDto carrierLive;
+
+        if (string.IsNullOrWhiteSpace(effectiveTracking))
+        {
+            carrierLive = new CarrierLiveStatusDto(
+                IsAvailable: false,
+                OrderCode: null,
+                RawStatus: null,
+                MappedStatus: null,
+                Description: "Shipment has not been registered with carrier gateway yet.",
+                UpdatedAt: null,
+                ErrorMessage: null);
+        }
+        else
+        {
+            try
+            {
+                var carrierEntity = shipment.Carrier ?? (shipment.CarrierId != Guid.Empty
+                    ? await _dbContext.Carriers.AsNoTracking().FirstOrDefaultAsync(c => c.Id == shipment.CarrierId, cancellationToken)
+                    : null);
+                var carrierCode = carrierEntity?.Code ?? "GHN";
+                var gateway = _carrierResolver.Get(carrierCode);
+                var carrierResult = await gateway.GetStatusAsync(effectiveTracking, cancellationToken);
+                carrierLive = new CarrierLiveStatusDto(
+                    IsAvailable: true,
+                    OrderCode: carrierResult.TrackingCode,
+                    RawStatus: carrierResult.RawStatus,
+                    MappedStatus: carrierResult.Status.ToString(),
+                    Description: carrierResult.Description,
+                    UpdatedAt: carrierResult.UpdatedAt,
+                    ErrorMessage: null);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Failed to query real-time status from carrier for tracking {TrackingCode}", effectiveTracking);
+                carrierLive = new CarrierLiveStatusDto(
+                    IsAvailable: false,
+                    OrderCode: effectiveTracking,
+                    RawStatus: null,
+                    MappedStatus: null,
+                    Description: "Failed to connect to carrier gateway.",
+                    UpdatedAt: null,
+                    ErrorMessage: ex.Message);
+            }
+        }
+
+        var expectedSubOrderStatus = MapExpectedSubOrderStatus(shipment.Status);
+        bool isSynchronized = carrierLive.IsAvailable &&
+                              string.Equals(carrierLive.MappedStatus, shipment.Status.ToString(), StringComparison.OrdinalIgnoreCase);
+
+        string syncMessage = isSynchronized
+            ? $"System shipment and carrier status are fully synchronized at '{shipment.Status}'."
+            : (carrierLive.IsAvailable
+                ? $"System status is '{shipment.Status}' while carrier status is '{carrierLive.RawStatus}' (mapped to '{carrierLive.MappedStatus}')."
+                : $"System status is '{shipment.Status}'. Live carrier data is currently unavailable.");
+
+        return new ShipmentStatusOverviewResponse(
+            ShipmentId: shipment.Id,
+            OrderId: shipment.OrderId,
+            SubOrderNo: shipment.SubOrderNo,
+            TrackingNumber: shipment.TrackingNumber,
+            GhnOrderCode: shipment.GhnOrderCode,
+            SystemShipmentStatus: shipment.Status.ToString(),
+            ExpectedSubOrderStatus: expectedSubOrderStatus,
+            SystemUpdatedAt: shipment.UpdatedAt,
+            CarrierStatus: carrierLive,
+            IsSynchronized: isSynchronized,
+            SyncMessage: syncMessage);
+    }
+
+    public async Task<SwitchCarrierStatusResponse> SwitchCarrierStatusAsync(
+        SwitchCarrierStatusRequest request,
+        string? trackingNumber = null,
+        Guid currentUserId = default,
+        bool isAdminOrStaff = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var effectiveTracking = !string.IsNullOrWhiteSpace(trackingNumber)
+            ? trackingNumber
+            : request.TrackingNumber;
+
+        if (string.IsNullOrWhiteSpace(effectiveTracking))
+        {
+            throw new BusinessRuleValidationException("VAL_INVALID_INPUT", "Tracking number or shipment identifier is required.", 400);
+        }
+
+        var trimmed = effectiveTracking.Trim();
+        var trimmedLower = trimmed.ToLowerInvariant();
+        var isGuid = Guid.TryParse(trimmed, out var guidVal);
+
+        var shipment = await _dbContext.Shipments
+            .Include(s => s.Events)
+            .Include(s => s.Warehouse)
+            .FirstOrDefaultAsync(s => s.TrackingNumber == trimmed ||
+                                      (s.TrackingNumber != null && s.TrackingNumber.ToLower() == trimmedLower) ||
+                                      s.GhnOrderCode == trimmed ||
+                                      (s.GhnOrderCode != null && s.GhnOrderCode.ToLower() == trimmedLower) ||
+                                      (s.SubOrderNo != null && s.SubOrderNo.ToLower() == trimmedLower) ||
+                                      s.ClientOrderCode == trimmed ||
+                                      (isGuid && (s.OrderId == guidVal || s.Id == guidVal)),
+                                 cancellationToken)
+            ?? throw new EntityNotFoundException("SHIPMENT_NOT_FOUND", "Shipment", effectiveTracking);
+
+        ValidateShipmentAccess(shipment, currentUserId, isAdminOrStaff);
+
+        var carrierCode = shipment.GhnOrderCode ?? shipment.TrackingNumber;
+        if (string.IsNullOrWhiteSpace(carrierCode))
+        {
+            throw new BusinessRuleValidationException("GHN_NO_TRACKING_CODE", "Shipment does not have an active GHN tracking code to update on carrier platform.", 400);
+        }
+
+        var carrierEntity = shipment.Carrier ?? (shipment.CarrierId != Guid.Empty
+            ? await _dbContext.Carriers.AsNoTracking().FirstOrDefaultAsync(c => c.Id == shipment.CarrierId, cancellationToken)
+            : null);
+        var carrierCodeResolved = carrierEntity?.Code ?? "GHN";
+        var gateway = _carrierResolver.Get(carrierCodeResolved);
+        var normalizedStatus = request.Status.Trim().ToLowerInvariant();
+
+        ShipmentStatus targetStatus;
+        string ghnReportedStatus;
+        bool carrierSuccess;
+        string? carrierMessage;
+
+        if (normalizedStatus is "cancel" or "cancelled")
+        {
+            var cancelResult = await gateway.CancelAsync(carrierCode, cancellationToken);
+            carrierSuccess = cancelResult.Success;
+            carrierMessage = cancelResult.Message;
+            targetStatus = ShipmentStatus.Cancelled;
+            ghnReportedStatus = "cancel";
+        }
+        else if (normalizedStatus is "return" or "returning" or "returned")
+        {
+            var returnResult = await gateway.ReturnAsync(carrierCode, cancellationToken);
+            carrierSuccess = returnResult.Success;
+            carrierMessage = returnResult.Message;
+            targetStatus = ShipmentStatus.Returning;
+            ghnReportedStatus = "return";
+        }
+        else if (normalizedStatus is "storing" or "delivery_again" or "packed")
+        {
+            var storingResult = await gateway.StoringAsync(carrierCode, cancellationToken);
+            carrierSuccess = storingResult.Success;
+            carrierMessage = storingResult.Message;
+            targetStatus = ShipmentStatus.Packed;
+            ghnReportedStatus = "storing";
+        }
+        else
+        {
+            throw new BusinessRuleValidationException(
+                "GHN_UNSUPPORTED_STATUS_TRANSITION",
+                $"GHN carrier API only supports remote status switching for 'cancel', 'return', and 'storing' (re-deliver). Status '{request.Status}' cannot be switched directly via GHN API. Please use System Update instead.",
+                400);
+        }
+
+        if (!carrierSuccess)
+        {
+            throw new BusinessRuleValidationException(
+                "GHN_CARRIER_REJECTED",
+                $"GHN carrier rejected the status switch request: {carrierMessage ?? "Unknown carrier rejection"}.",
+                400);
+        }
+
+        // Carrier confirmed! Now transition local shipment and notify Commerce/Notification
+        var previousStatus = shipment.Status;
+        shipment.Status = targetStatus;
+        shipment.UpdatedAt = DateTimeOffset.UtcNow;
+        if (targetStatus == ShipmentStatus.Delivered)
+        {
+            shipment.DeliveredAt = DateTimeOffset.UtcNow;
+        }
+
+        var rawJson = JsonSerializer.Serialize(request);
+
+        var shipmentEvent = new ShipmentEvent
+        {
+            ShipmentId = shipment.Id,
+            CarrierStatus = ghnReportedStatus,
+            Status = MapToEventStatus(targetStatus),
+            Description = request.Note ?? $"Status switched on GHN carrier to '{ghnReportedStatus}': {carrierMessage}",
+            ExternalEventId = "ghn_switch_status",
+            OccurredAt = DateTimeOffset.UtcNow,
+            RawPayload = rawJson,
+            ReasonCode = request.ReasonCode,
+            Reason = request.Reason,
+            WarehouseName = shipment.Warehouse?.Name
+        };
+        _dbContext.ShipmentEvents.Add(shipmentEvent);
+
+        var auditLog = new WebhookAuditLog
+        {
+            OrderCode = shipment.TrackingNumber ?? carrierCode,
+            ClientOrderCode = shipment.OrderId.ToString(),
+            EventType = "ghn_switch_status",
+            Status = ghnReportedStatus,
+            RawJson = rawJson,
+            ReceivedAt = DateTimeOffset.UtcNow,
+            IsProcessed = true,
+            ProcessMessage = $"Status switched on GHN carrier from '{previousStatus}' to '{targetStatus}'. Result: {carrierMessage}"
+        };
+
+        string? commerceStatusNotified = null;
+        var notify = ShouldNotifyCommerce(targetStatus);
+        if (notify)
+        {
+            commerceStatusNotified = MapCommerceStatus(targetStatus);
+            auditLog.NotifyOrderId = shipment.OrderId;
+            auditLog.NotifyStatus = commerceStatusNotified;
+            auditLog.NotifyTrackingNumber = shipment.TrackingNumber ?? carrierCode;
+            auditLog.NotifyDescription = request.Note ?? $"GHN carrier status switch: {targetStatus}";
+            auditLog.CommerceNotifyAttempts = 0;
+            auditLog.CommerceNotifyNextRetryAt = DateTimeOffset.UtcNow.Add(DeliveryNotificationOutbox.FirstRetryDelay);
+        }
+
+        _dbContext.WebhookAuditLogs.Add(auditLog);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        if (notify && _outbox != null)
+        {
+            try
+            {
+                await _outbox.TrySendAsync(auditLog, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Failed to dispatch outbox notification to CommerceService for Order {OrderId}", shipment.OrderId);
+            }
+
+            if (_notificationClient != null)
+            {
+                try
+                {
+                    var alertRequest = new DeliveryAlertRequest
+                    {
+                        OrderId = shipment.OrderId,
+                        ShipmentId = shipment.Id,
+                        ShopId = shipment.Warehouse?.SellerId ?? shipment.WarehouseId,
+                        BuyerUserId = shipment.BuyerId ?? Guid.Empty,
+                        SellerUserId = shipment.Warehouse?.SellerId ?? shipment.CreatedBy,
+                        TrackingNumber = shipment.TrackingNumber ?? carrierCode,
+                        Status = commerceStatusNotified!,
+                        Note = request.Note ?? request.Reason ?? carrierMessage,
+                        WarehouseName = shipment.Warehouse?.Name,
+                        OccurredAt = DateTimeOffset.UtcNow
+                    };
+                    await _notificationClient.SendDeliveryAlertAsync(alertRequest, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogWarning(ex, "Failed to dispatch delivery alert to NotificationService for Order {OrderId}", shipment.OrderId);
+                }
+            }
+        }
+
+        return new SwitchCarrierStatusResponse(
+            TrackingNumber: shipment.TrackingNumber ?? carrierCode,
+            OrderId: shipment.OrderId,
+            PreviousStatus: previousStatus.ToString(),
+            CurrentStatus: targetStatus.ToString(),
+            GhnStatus: ghnReportedStatus,
+            CommerceStatusNotified: commerceStatusNotified,
+            IsSuccess: true,
+            Message: $"Successfully updated status on GHN carrier and synchronized system shipment to '{targetStatus}'.");
+    }
+
+    private static string MapExpectedSubOrderStatus(ShipmentStatus status) => status switch
+    {
+        ShipmentStatus.ReadyToPick or ShipmentStatus.Picking or ShipmentStatus.Packed => "Confirmed",
+        ShipmentStatus.HandedOver or ShipmentStatus.InTransit => "Shipped",
+        ShipmentStatus.Delivered => "Delivered",
+        ShipmentStatus.DeliveryFailed => "Shipped",
+        ShipmentStatus.Returning => "Returning",
+        ShipmentStatus.Returned => "Cancelled",
+        ShipmentStatus.Cancelled => "Cancelled",
+        _ => "Confirmed"
+    };
 }

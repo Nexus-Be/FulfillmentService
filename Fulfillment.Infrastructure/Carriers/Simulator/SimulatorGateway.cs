@@ -84,6 +84,36 @@ public class SimulatorGateway : ICarrierGateway
         return Task.FromResult(result);
     }
 
+    public Task<CarrierSwitchStatusResult> ReturnAsync(
+        string trackingCode,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(trackingCode);
+
+        var result = new CarrierSwitchStatusResult(
+            TrackingCode: trackingCode,
+            Success: true,
+            Message: "Simulated shipment return requested successfully.",
+            TargetStatus: "return");
+
+        return Task.FromResult(result);
+    }
+
+    public Task<CarrierSwitchStatusResult> StoringAsync(
+        string trackingCode,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(trackingCode);
+
+        var result = new CarrierSwitchStatusResult(
+            TrackingCode: trackingCode,
+            Success: true,
+            Message: "Simulated shipment re-delivery requested successfully.",
+            TargetStatus: "storing");
+
+        return Task.FromResult(result);
+    }
+
     public Task<string?> GetPrintTokenAsync(
         string trackingCode,
         CancellationToken cancellationToken = default)

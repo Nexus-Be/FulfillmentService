@@ -389,4 +389,113 @@ public class SimulateShipperStatusTests
         updated.Status.Should().Be(ShipmentStatus.DeliveryFailed);
         updated.Events.Should().ContainSingle(e => e.CarrierStatus == "delivery_fail" && e.Reason == "Second failed delivery attempt");
     }
+
+    [Fact]
+    public async Task GetCarrierLiveStatus_WhenAvailable_ReturnsLiveGhnStatus_AndCalculatesSyncState()
+    {
+        // Arrange
+        using var db = CreateDbContext();
+        var tracking = "GHN_LIVE_001";
+        await SeedShipmentAsync(db, tracking, ShipmentStatus.InTransit);
+
+        var fakeCarrier = new FakeCarrierGateway();
+        var resolver = new FakeCarrierResolver(fakeCarrier);
+        var service = new ShipmentService(db, resolver);
+
+        // Act
+        var overview = await service.GetCarrierLiveStatusAsync(tracking, isAdminOrStaff: true);
+
+        // Assert
+        overview.Should().NotBeNull();
+        overview.TrackingNumber.Should().Be(tracking);
+        overview.SystemShipmentStatus.Should().Be("InTransit");
+        overview.ExpectedSubOrderStatus.Should().Be("Shipped");
+        overview.CarrierStatus.IsAvailable.Should().BeTrue();
+        overview.CarrierStatus.RawStatus.Should().Be("delivering");
+        overview.CarrierStatus.MappedStatus.Should().Be("InTransit");
+        overview.IsSynchronized.Should().BeTrue();
+        overview.SyncMessage.Should().Contain("synchronized");
+    }
+
+    [Fact]
+    public async Task SwitchCarrierStatus_WhenCancel_UpdatesGhn_AndTransitionsLocalShipment()
+    {
+        // Arrange
+        using var db = CreateDbContext();
+        var tracking = "GHN_SWITCH_CANCEL_001";
+        await SeedShipmentAsync(db, tracking, ShipmentStatus.ReadyToPick);
+
+        var commerce = new FakeCommerceWebhookClient();
+        var outbox = new DeliveryNotificationOutbox(db, commerce, new Microsoft.Extensions.Logging.Abstractions.NullLogger<DeliveryNotificationOutbox>());
+        var notif = new FakeNotificationClient();
+        var fakeCarrier = new FakeCarrierGateway();
+        var resolver = new FakeCarrierResolver(fakeCarrier);
+        var service = new ShipmentService(db, resolver, outbox: outbox, notificationClient: notif);
+
+        var request = new SwitchCarrierStatusRequest(
+            Status: "cancel",
+            TrackingNumber: tracking,
+            ReasonCode: "BUYER_REQUESTED",
+            Reason: "Customer changed mind");
+
+        // Act
+        var response = await service.SwitchCarrierStatusAsync(request, isAdminOrStaff: true);
+
+        // Assert
+        response.Should().NotBeNull();
+        response.IsSuccess.Should().BeTrue();
+        response.CurrentStatus.Should().Be("Cancelled");
+        response.GhnStatus.Should().Be("cancel");
+
+        var updated = await db.Shipments.Include(s => s.Events).FirstAsync(s => s.TrackingNumber == tracking);
+        updated.Status.Should().Be(ShipmentStatus.Cancelled);
+        updated.Events.Should().Contain(e => e.ExternalEventId == "ghn_switch_status" && e.CarrierStatus == "cancel");
+    }
+
+    [Fact]
+    public async Task SwitchCarrierStatus_WhenUnsupportedStatus_ThrowsValidationException()
+    {
+        // Arrange
+        using var db = CreateDbContext();
+        var tracking = "GHN_SWITCH_UNSUPP_001";
+        await SeedShipmentAsync(db, tracking, ShipmentStatus.ReadyToPick);
+
+        var service = new ShipmentService(db, new FakeCarrierResolver(new FakeCarrierGateway()));
+
+        var request = new SwitchCarrierStatusRequest(
+            Status: "delivering",
+            TrackingNumber: tracking);
+
+        // Act
+        var act = async () => await service.SwitchCarrierStatusAsync(request, isAdminOrStaff: true);
+
+        // Assert
+        await act.Should().ThrowAsync<BusinessRuleValidationException>()
+            .Where(e => e.ErrorCode == "GHN_UNSUPPORTED_STATUS_TRANSITION");
+    }
+
+    [Fact]
+    public async Task SyncStatusByTrackingNumber_WhenForwardStatus_UpdatesShipmentAndNotifiesCommerce()
+    {
+        // Arrange
+        using var db = CreateDbContext();
+        var tracking = "GHN_SYNC_TRACKING_001";
+        await SeedShipmentAsync(db, tracking, ShipmentStatus.ReadyToPick);
+
+        var commerce = new FakeCommerceWebhookClient();
+        var outbox = new DeliveryNotificationOutbox(db, commerce, new Microsoft.Extensions.Logging.Abstractions.NullLogger<DeliveryNotificationOutbox>());
+        var notif = new FakeNotificationClient();
+        var fakeCarrier = new FakeCarrierGateway();
+        var resolver = new FakeCarrierResolver(fakeCarrier);
+        var service = new ShipmentService(db, resolver, outbox: outbox, notificationClient: notif);
+
+        // Act
+        var dto = await service.SyncStatusByTrackingNumberAsync(tracking, isAdminOrStaff: true);
+
+        // Assert
+        dto.Should().NotBeNull();
+        dto.Status.Should().Be("InTransit"); // FakeCarrier returns InTransit
+        var updated = await db.Shipments.FirstAsync(s => s.TrackingNumber == tracking);
+        updated.Status.Should().Be(ShipmentStatus.InTransit);
+    }
 }

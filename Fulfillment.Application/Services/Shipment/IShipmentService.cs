@@ -94,4 +94,32 @@ public interface IShipmentService
         SimulateShipperStatusRequest request,
         string? trackingNumber = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Inspects and compares live carrier (GHN) status side-by-side with local shipment and sub-order status.
+    /// </summary>
+    Task<ShipmentStatusOverviewResponse> GetCarrierLiveStatusAsync(
+        string identifier,
+        Guid currentUserId = default,
+        bool isAdminOrStaff = false,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Switches shipment status on carrier (GHN-first) and synchronizes to local system only upon carrier confirmation.
+    /// </summary>
+    Task<SwitchCarrierStatusResponse> SwitchCarrierStatusAsync(
+        SwitchCarrierStatusRequest request,
+        string? trackingNumber = null,
+        Guid currentUserId = default,
+        bool isAdminOrStaff = false,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Synchronizes latest shipment status directly from carrier gateway by tracking number.
+    /// </summary>
+    Task<ShipmentDto> SyncStatusByTrackingNumberAsync(
+        string trackingNumber,
+        Guid currentUserId = default,
+        bool isAdminOrStaff = false,
+        CancellationToken cancellationToken = default);
 }

@@ -71,3 +71,10 @@ public sealed record CarrierCancelResult(
     bool Success,
     string? Message = null);
 
+public sealed record CarrierSwitchStatusResult(
+    string TrackingCode,
+    bool Success,
+    string? Message = null,
+    string? TargetStatus = null);
+
+
