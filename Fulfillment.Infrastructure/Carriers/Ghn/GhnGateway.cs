@@ -58,6 +58,8 @@ public class GhnGateway : ICarrierGateway
         }
     }
 
+    public const decimal DefaultFallbackShippingFee = 31000.00m;
+
     public async Task<CarrierFeeCalculationResult> CalculateFeeAsync(
         CarrierFeeCalculationRequest request,
         CancellationToken cancellationToken = default)
@@ -74,13 +76,16 @@ public class GhnGateway : ICarrierGateway
             throw new ArgumentException("ToDistrictId and ToWardCode are required for calculating GHN shipping fee.", nameof(request));
         }
 
+        var serviceTypeId = request.TotalWeightInGrams >= 20000 ? 5 : 2;
+
         if (string.IsNullOrWhiteSpace(_options.Token))
         {
-            _logger.LogWarning("GHN API token is not configured in environment. Triggering fallback calculation.");
-            throw new CarrierIntegrationException("GHN API token is not configured.", CarrierCode, "MISSING_TOKEN");
+            _logger.LogWarning("GHN API token is not configured in environment. Using fallback fee of 31,000 VND.");
+            return new CarrierFeeCalculationResult(
+                TotalFee: DefaultFallbackShippingFee,
+                ExpectedDeliveryTime: DateTimeOffset.UtcNow.AddDays(2),
+                ServiceCode: serviceTypeId == 5 ? "GHN_HEAVY" : "GHN_DEFAULT");
         }
-
-        var serviceTypeId = request.TotalWeightInGrams >= 20000 ? 5 : 2;
 
         var ghnRequest = new GhnFeeCalculationRequest
         {
@@ -104,22 +109,12 @@ public class GhnGateway : ICarrierGateway
             if (!response.IsSuccessStatusCode)
             {
                 var errorText = await response.Content.ReadAsStringAsync(cancellationToken);
-                _logger.LogWarning("GHN CalculateFee failed with status {StatusCode}: {ErrorText}", response.StatusCode, errorText);
+                _logger.LogWarning("GHN CalculateFee failed with status {StatusCode}: {ErrorText}. Using fallback fee of 31,000 VND.", response.StatusCode, errorText);
 
-                if (_options.Environment.Equals("Staging", StringComparison.OrdinalIgnoreCase) ||
-                    _options.Environment.Equals("Development", StringComparison.OrdinalIgnoreCase))
-                {
-                    _logger.LogWarning("GHN CalculateFee failed in {Environment} mode. Using fallback standard fee calculation.", _options.Environment);
-                    return new CarrierFeeCalculationResult(
-                        TotalFee: 32000.00m,
-                        ExpectedDeliveryTime: DateTimeOffset.UtcNow.AddDays(2),
-                        ServiceCode: serviceTypeId == 5 ? "GHN_HEAVY" : "GHN_STANDARD");
-                }
-
-                throw new CarrierIntegrationException(
-                    $"GHN CalculateFee returned HTTP {response.StatusCode}.",
-                    CarrierCode,
-                    response.StatusCode.ToString());
+                return new CarrierFeeCalculationResult(
+                    TotalFee: DefaultFallbackShippingFee,
+                    ExpectedDeliveryTime: DateTimeOffset.UtcNow.AddDays(2),
+                    ServiceCode: serviceTypeId == 5 ? "GHN_HEAVY" : "GHN_DEFAULT");
             }
 
             var ghnResponse = await response.Content.ReadFromJsonAsync<GhnApiResponse<GhnFeeData>>(cancellationToken: cancellationToken);
@@ -127,8 +122,11 @@ public class GhnGateway : ICarrierGateway
             if (ghnResponse == null || ghnResponse.Code != 200 || ghnResponse.Data == null)
             {
                 var errMessage = ghnResponse?.Message ?? ghnResponse?.CodeMessage ?? "Unknown error from GHN.";
-                _logger.LogWarning("GHN fee error code {Code}: {Message}", ghnResponse?.Code, errMessage);
-                throw new CarrierIntegrationException(errMessage, CarrierCode, ghnResponse?.CodeMessage ?? ghnResponse?.Code.ToString());
+                _logger.LogWarning("GHN fee error code {Code}: {Message}. Using fallback fee of 31,000 VND.", ghnResponse?.Code, errMessage);
+                return new CarrierFeeCalculationResult(
+                    TotalFee: DefaultFallbackShippingFee,
+                    ExpectedDeliveryTime: DateTimeOffset.UtcNow.AddDays(2),
+                    ServiceCode: serviceTypeId == 5 ? "GHN_HEAVY" : "GHN_DEFAULT");
             }
 
             return new CarrierFeeCalculationResult(
@@ -138,13 +136,27 @@ public class GhnGateway : ICarrierGateway
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            _logger.LogError(ex, "GHN CalculateFee timed out.");
-            throw new CarrierTimeoutException("GHN fee calculation timed out.", CarrierCode, ex);
+            _logger.LogWarning(ex, "GHN CalculateFee timed out. Using fallback fee of 31,000 VND.");
+            return new CarrierFeeCalculationResult(
+                TotalFee: DefaultFallbackShippingFee,
+                ExpectedDeliveryTime: DateTimeOffset.UtcNow.AddDays(2),
+                ServiceCode: serviceTypeId == 5 ? "GHN_HEAVY" : "GHN_DEFAULT");
         }
         catch (HttpRequestException ex)
         {
-            _logger.LogError(ex, "GHN CalculateFee network request failed.");
-            throw new CarrierIntegrationException("GHN communication error.", CarrierCode, "HTTP_ERROR", ex);
+            _logger.LogWarning(ex, "GHN CalculateFee network request failed. Using fallback fee of 31,000 VND.");
+            return new CarrierFeeCalculationResult(
+                TotalFee: DefaultFallbackShippingFee,
+                ExpectedDeliveryTime: DateTimeOffset.UtcNow.AddDays(2),
+                ServiceCode: serviceTypeId == 5 ? "GHN_HEAVY" : "GHN_DEFAULT");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "GHN CalculateFee encountered unexpected error. Using fallback fee of 31,000 VND.");
+            return new CarrierFeeCalculationResult(
+                TotalFee: DefaultFallbackShippingFee,
+                ExpectedDeliveryTime: DateTimeOffset.UtcNow.AddDays(2),
+                ServiceCode: serviceTypeId == 5 ? "GHN_HEAVY" : "GHN_DEFAULT");
         }
     }
 
