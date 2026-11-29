@@ -26,15 +26,22 @@ public class WarehousesController : ControllerBase
     }
 
     [HttpGet]
-    public async Task<ActionResult<PagedData<WarehouseDto>>> ListActive(
+    public async Task<ActionResult<PagedData<WarehouseDto>>> List(
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
+        [FromQuery] string? keyword = null,
+        [FromQuery] string? provinceName = null,
+        [FromQuery] int? provinceId = null,
+        [FromQuery] int? districtId = null,
+        [FromQuery] bool? isActive = null,
+        [FromQuery] Guid? sellerId = null,
         CancellationToken ct = default)
     {
         if (page < 1) page = 1;
         if (pageSize < 1 || pageSize > 100) pageSize = 20;
 
-        var warehouses = await _warehouseService.ListActiveAsync(page, pageSize, ct);
+        var warehouses = await _warehouseService.SearchWarehousesAsync(
+            page, pageSize, keyword, provinceName, provinceId, districtId, isActive, sellerId, ct);
         return Ok(warehouses);
     }
 

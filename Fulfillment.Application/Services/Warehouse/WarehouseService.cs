@@ -479,6 +479,80 @@ public class WarehouseService : IWarehouseService
         return new PagedData<WarehouseDto>(items, PaginationMetadata.Create(safePage, safePageSize, totalCount));
     }
 
+    public async Task<PagedData<WarehouseDto>> SearchWarehousesAsync(
+        int page,
+        int pageSize,
+        string? keyword = null,
+        string? provinceName = null,
+        int? provinceId = null,
+        int? districtId = null,
+        bool? isActive = null,
+        Guid? sellerId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var (safePage, safePageSize) = PaginationConstants.Normalize(page, pageSize);
+
+        var query = _dbContext.Warehouses.AsNoTracking();
+
+        if (isActive.HasValue)
+        {
+            query = query.Where(w => w.IsActive == isActive.Value);
+        }
+
+        if (sellerId.HasValue && sellerId.Value != Guid.Empty)
+        {
+            query = query.Where(w => w.SellerId == sellerId.Value);
+        }
+
+        if (provinceId.HasValue && provinceId.Value > 0)
+        {
+            query = query.Where(w => w.ProvinceId == provinceId.Value);
+        }
+
+        if (districtId.HasValue && districtId.Value > 0)
+        {
+            query = query.Where(w => w.DistrictId == districtId.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(provinceName))
+        {
+            var pName = provinceName.Trim().ToLower();
+            query = query.Where(w => w.ProvinceName != null && w.ProvinceName.ToLower().Contains(pName));
+        }
+
+        if (!string.IsNullOrWhiteSpace(keyword))
+        {
+            var kw = keyword.Trim().ToLower();
+            query = query.Where(w => w.Name.ToLower().Contains(kw) ||
+                                     w.Code.ToLower().Contains(kw) ||
+                                     (w.Address != null && w.Address.ToLower().Contains(kw)) ||
+                                     (w.ContactPhone != null && w.ContactPhone.ToLower().Contains(kw)));
+        }
+
+        var totalCount = await query.CountAsync(cancellationToken);
+
+        var items = await query
+            .OrderByDescending(w => w.CreatedAt)
+            .Skip((safePage - 1) * safePageSize)
+            .Take(safePageSize)
+            .Select(w => new WarehouseDto(
+                w.Id,
+                w.Code,
+                w.Name,
+                w.Address,
+                w.ContactPhone,
+                w.ProvinceName,
+                w.DistrictId,
+                w.WardCode,
+                w.GhnShopId,
+                !w.IsActive,
+                w.SellerId,
+                w.ProvinceId))
+            .ToListAsync(cancellationToken);
+
+        return new PagedData<WarehouseDto>(items, PaginationMetadata.Create(safePage, safePageSize, totalCount));
+    }
+
     public async Task<WarehouseDto> SetActiveStatusAsync(Guid id, bool isActive, Guid currentUserId = default, bool isAdmin = false, CancellationToken cancellationToken = default)
     {
         var warehouse = await _dbContext.Warehouses

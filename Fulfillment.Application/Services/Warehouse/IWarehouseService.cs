@@ -52,6 +52,22 @@ public interface IWarehouseService
 
     /// <summary>
     /// [FUL-12]
+    /// Lists and searches all warehouses across all statuses with location and keyword filters.
+    /// Liệt kê và tìm kiếm toàn bộ kho bãi trên toàn sàn với mọi trạng thái kèm bộ lọc khu vực và từ khóa.
+    /// </summary>
+    Task<PagedData<WarehouseDto>> SearchWarehousesAsync(
+        int page,
+        int pageSize,
+        string? keyword = null,
+        string? provinceName = null,
+        int? provinceId = null,
+        int? districtId = null,
+        bool? isActive = null,
+        Guid? sellerId = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// [FUL-12]
     /// Activates or deactivates a warehouse.
     /// Bật hoặc tắt trạng thái hoạt động của một kho hàng.
     /// </summary>
