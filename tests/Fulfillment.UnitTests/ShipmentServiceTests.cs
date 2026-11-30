@@ -245,6 +245,7 @@ public class ShipmentServiceTests
             Id = Guid.NewGuid(),
             SellerId = sellerId,
             Code = "WH_SELLER_99",
+            ContactPhone = "1234123123",
             ProvinceId = 202, DistrictId = 1442, WardCode = "20101",
             Name = "Shop 99 Warehouse",
             Address = "District 1, HCM",
@@ -277,6 +278,14 @@ public class ShipmentServiceTests
             ToWardCode: "20101",
             WeightInGrams: 500);
 
+        var rejected = await Assert.ThrowsAsync<BusinessRuleValidationException>(() => service.CreateShipmentAsync(request));
+        rejected.ErrorCode.Should().Be("SELLER_WAREHOUSE_PHONE_INVALID");
+        rejected.StatusCode.Should().Be(422);
+        db.Shipments.Should().BeEmpty();
+
+        warehouse.ContactPhone = "0912345678";
+        await db.SaveChangesAsync();
+
         // Act
         var response = await service.CreateShipmentAsync(request);
 
@@ -305,6 +314,7 @@ public class ShipmentServiceTests
             Id = Guid.NewGuid(),
             SellerId = sellerId,
             Code = "WH_SELLER_02",
+            ContactPhone = "0912345678",
             ProvinceId = 202, DistrictId = 1442, WardCode = "20101",
             Name = "Warehouse",
             IsActive = true

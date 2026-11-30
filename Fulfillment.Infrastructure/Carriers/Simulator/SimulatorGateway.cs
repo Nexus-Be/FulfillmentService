@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Fulfillment.Application.Interfaces.Shipping;
 using Fulfillment.Application.Services.Shipping;
 using Fulfillment.Domain.Enums;
+using Fulfillment.Infrastructure.Carriers.Ghn;
 
 public class SimulatorGateway : ICarrierGateway
 {
@@ -19,7 +20,7 @@ public class SimulatorGateway : ICarrierGateway
         ArgumentNullException.ThrowIfNull(request);
 
         // Fixed baseline fee with modest weight scaling for simulated demo
-        decimal baseFee = 25000m;
+        decimal baseFee = GhnGateway.DefaultFallbackShippingFee;
         if (request.TotalWeightInGrams > 1000)
         {
             var extraKg = (decimal)Math.Ceiling((request.TotalWeightInGrams - 1000) / 1000.0);
@@ -42,7 +43,7 @@ public class SimulatorGateway : ICarrierGateway
 
         // Generate distinctive demo tracking number: SIM-yyMMddHHmmss-XXX
         var trackingCode = $"SIM-{DateTimeOffset.UtcNow:yyMMddHHmmss}-{Random.Shared.Next(100, 999)}";
-        decimal fee = 25000m;
+        decimal fee = GhnGateway.DefaultFallbackShippingFee;
 
         var result = new CarrierCreateShipmentResult(
             TrackingCode: trackingCode,

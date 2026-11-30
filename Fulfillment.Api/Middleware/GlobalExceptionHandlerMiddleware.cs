@@ -140,6 +140,11 @@ public sealed class GlobalExceptionHandlerMiddleware
                 "CARRIER_TIMEOUT",
                 "Carrier gateway timeout",
                 cte.Message),
+            CarrierIntegrationException { ErrorCode: "PHONE_INVALID" } => (
+                StatusCodes.Status422UnprocessableEntity,
+                "SHIPMENT_PHONE_INVALID",
+                "Invalid shipment phone number",
+                "The carrier rejected a phone number. Check the warehouse pickup and delivery contact numbers before retrying."),
             CarrierException ce => (
                 StatusCodes.Status502BadGateway,
                 "CARRIER_INTEGRATION_ERROR",

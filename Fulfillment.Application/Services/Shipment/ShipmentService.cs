@@ -322,7 +322,7 @@ public sealed class ShipmentService : IShipmentService
         // Construct sender warehouse address (Fix Bug 1: take real warehouse ContactPhone and DistrictId)
         var fromAddress = new ShippingAddress(
             FullName: warehouse?.Name ?? "Seller Warehouse",
-            Phone: !string.IsNullOrWhiteSpace(warehouse?.ContactPhone) ? warehouse.ContactPhone : "0900000000",
+            Phone: !string.IsNullOrWhiteSpace(warehouse?.ContactPhone) ? warehouse.ContactPhone.Trim() : "0900000000",
             AddressLine: warehouse?.Address ?? "Warehouse Storage, Ho Chi Minh, Vietnam",
             WardCode: warehouse?.WardCode,
             DistrictId: warehouse?.DistrictId);
@@ -349,6 +349,14 @@ public sealed class ShipmentService : IShipmentService
             request.SubOrderId.ToString(),
             warehouse?.GhnShopId,
             cancellationToken);
+
+        if (existingOnCarrier is null && carrier.Code == "GHN" &&
+            !System.Text.RegularExpressions.Regex.IsMatch(warehouse?.ContactPhone?.Trim() ?? "",
+                @"\A(?:0|\+?84)(?:[35789][0-9]{8}|2[0-9]{9})\z"))
+        {
+            throw new BusinessRuleValidationException("SELLER_WAREHOUSE_PHONE_INVALID",
+                "Update the pickup phone number in the seller's warehouse settings before retrying.", 422);
+        }
 
         var alreadyExistedOnCarrier = existingOnCarrier != null;
         var carrierResult = existingOnCarrier ?? await carrier.CreateShipmentAsync(

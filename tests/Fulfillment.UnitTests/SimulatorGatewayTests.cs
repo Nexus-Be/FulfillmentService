@@ -21,7 +21,7 @@ public class SimulatorGatewayTests
         var result = await gateway.CalculateFeeAsync(request);
 
         result.Should().NotBeNull();
-        result.TotalFee.Should().Be(25000m);
+        result.TotalFee.Should().Be(31000m);
         result.ServiceCode.Should().Be("SIM_STANDARD");
     }
 
@@ -38,7 +38,7 @@ public class SimulatorGatewayTests
         result.Should().NotBeNull();
         result.TrackingCode.Should().StartWith("SIM-");
         result.InitialStatus.Should().Be(ShipmentStatus.ReadyToPick);
-        result.ShippingFee.Should().Be(25000m);
+        result.ShippingFee.Should().Be(31000m);
     }
 
     [Fact]
