@@ -84,7 +84,7 @@ public sealed partial class InventoryAppService
                 {
                     // Đã tồn tại SKU trong kho
                     var newTotal = existingItem.TotalQuantity + row.Quantity;
-                    if (newTotal < 0 || newTotal < existingItem.ReservedQuantity)
+                    if (newTotal < 0)
                     {
                         readyItems.Add(new InventoryImportPreviewItem(
                             RowNumber: row.RowNumber,
@@ -93,7 +93,7 @@ public sealed partial class InventoryAppService
                             Quantity: row.Quantity,
                             Note: row.Note,
                             IsValid: false,
-                            ErrorMessage: $"Resulting stock ({newTotal}) cannot be less than reserved quantity ({existingItem.ReservedQuantity})."));
+                            ErrorMessage: $"Resulting stock ({newTotal}) cannot be negative."));
                     }
                     else
                     {

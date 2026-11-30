@@ -55,12 +55,12 @@ public sealed partial class InventoryAppService
             .AsNoTracking()
             .Where(i => i.WarehouseId == effectiveWarehouseId &&
                         i.IsLowStockAlertEnabled &&
-                        (i.AvailableQuantity ?? (i.TotalQuantity - i.ReservedQuantity)) <= i.MinStockThreshold)
-            .OrderBy(i => i.AvailableQuantity ?? (i.TotalQuantity - i.ReservedQuantity))
+                        (i.AvailableQuantity ?? i.TotalQuantity) <= i.MinStockThreshold)
+            .OrderBy(i => i.AvailableQuantity ?? i.TotalQuantity)
             .Select(i => new LowStockAlertItemResponse(
                 i.SkuId,
                 i.WarehouseId,
-                i.AvailableQuantity ?? (i.TotalQuantity - i.ReservedQuantity),
+                i.AvailableQuantity ?? i.TotalQuantity,
                 i.TotalQuantity,
                 i.ReservedQuantity,
                 i.MinStockThreshold,
@@ -84,13 +84,13 @@ public sealed partial class InventoryAppService
         var items = await _dbContext.InventoryItems
             .AsNoTracking()
             .Where(i => i.WarehouseId == effectiveWarehouseId &&
-                        (i.AvailableQuantity ?? (i.TotalQuantity - i.ReservedQuantity)) > 0 &&
+                        (i.AvailableQuantity ?? i.TotalQuantity) > 0 &&
                         i.LastMovementAt <= cutoffDate)
             .OrderBy(i => i.LastMovementAt)
             .Select(i => new DeadStockAlertItemResponse(
                 i.SkuId,
                 i.WarehouseId,
-                i.AvailableQuantity ?? (i.TotalQuantity - i.ReservedQuantity),
+                i.AvailableQuantity ?? i.TotalQuantity,
                 i.TotalQuantity,
                 i.LastMovementAt,
                 (int)(DateTimeOffset.UtcNow - i.LastMovementAt).TotalDays))
@@ -135,18 +135,18 @@ public sealed partial class InventoryAppService
         var summary = new InventoryAnalyticsSummaryResponse(
             TotalItems: allItems.Count,
             TotalStockQuantity: allItems.Sum(i => i.TotalQuantity),
-            TotalAvailableQuantity: allItems.Sum(i => i.AvailableQuantity ?? (i.TotalQuantity - i.ReservedQuantity)),
+            TotalAvailableQuantity: allItems.Sum(i => i.AvailableQuantity ?? i.TotalQuantity),
             TotalReservedQuantity: allItems.Sum(i => i.ReservedQuantity),
             TotalSoldQuantity: allItems.Sum(i => i.SoldQuantity),
             LowStockCount: allItems.Count(i => i.IsLowStock),
-            DeadStockCount: allItems.Count(i => (i.AvailableQuantity ?? (i.TotalQuantity - i.ReservedQuantity)) > 0 && i.LastMovementAt <= deadStockCutoff));
+            DeadStockCount: allItems.Count(i => (i.AvailableQuantity ?? i.TotalQuantity) > 0 && i.LastMovementAt <= deadStockCutoff));
 
         // Sorting
         var isAsc = string.Equals(request.SortDirection, "asc", StringComparison.OrdinalIgnoreCase);
         var sortedQuery = request.SortBy?.ToLowerInvariant() switch
         {
             "sold_quantity" => isAsc ? query.OrderBy(i => i.SoldQuantity) : query.OrderByDescending(i => i.SoldQuantity),
-            "available_quantity" => isAsc ? query.OrderBy(i => i.AvailableQuantity ?? (i.TotalQuantity - i.ReservedQuantity)) : query.OrderByDescending(i => i.AvailableQuantity ?? (i.TotalQuantity - i.ReservedQuantity)),
+            "available_quantity" => isAsc ? query.OrderBy(i => i.AvailableQuantity ?? i.TotalQuantity) : query.OrderByDescending(i => i.AvailableQuantity ?? i.TotalQuantity),
             "total_quantity" => isAsc ? query.OrderBy(i => i.TotalQuantity) : query.OrderByDescending(i => i.TotalQuantity),
             "last_movement_at" => isAsc ? query.OrderBy(i => i.LastMovementAt) : query.OrderByDescending(i => i.LastMovementAt),
             _ => isAsc ? query.OrderBy(i => i.UpdatedAt) : query.OrderByDescending(i => i.UpdatedAt)

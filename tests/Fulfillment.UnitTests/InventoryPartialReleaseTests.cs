@@ -59,9 +59,13 @@ public class InventoryPartialReleaseTests
 
         var refreshedItem1 = await db.InventoryItems.FindAsync(item1.Id);
         refreshedItem1!.ReservedQuantity.Should().Be(0);
+        refreshedItem1.TotalQuantity.Should().Be(10);
+        refreshedItem1.AvailableQuantity.Should().Be(10);
 
         var refreshedItem2 = await db.InventoryItems.FindAsync(item2.Id);
         refreshedItem2!.ReservedQuantity.Should().Be(2);
+        refreshedItem2.TotalQuantity.Should().Be(8);
+        refreshedItem2.AvailableQuantity.Should().Be(8);
     }
 
     [Fact]
@@ -115,5 +119,70 @@ public class InventoryPartialReleaseTests
 
         var refreshedAfter = await db.InventoryItems.FindAsync(item.Id);
         refreshedAfter!.ReservedQuantity.Should().Be(0);
+        refreshedAfter.TotalQuantity.Should().Be(10);
+        refreshedAfter.AvailableQuantity.Should().Be(10);
+    }
+
+    [Fact]
+    public async Task ReleasePartialReservation_WhenAlreadyCommittedAndCancelled_ShouldRestoreTotalStockOnce()
+    {
+        using var db = CreateDbContext();
+        var sku1 = Guid.NewGuid();
+        var sku2 = Guid.NewGuid();
+        var warehouseId = Guid.NewGuid();
+
+        var item1 = InventoryItem.Create(sku1, warehouseId, 10);
+        var item2 = InventoryItem.Create(sku2, warehouseId, 10);
+        db.InventoryItems.AddRange(item1, item2);
+        await db.SaveChangesAsync();
+
+        var service = new InventoryAppService(db);
+        var orderId = Guid.NewGuid().ToString();
+
+        // 1. Place order -> Hold reduces TotalQuantity and increases ReservedQuantity
+        await service.CreateReservationAsync(new CreateReservationRequest(
+            orderId,
+            new List<ReserveInventoryItemRequest>
+            {
+                new(sku1, 3),
+                new(sku2, 2)
+            }));
+
+        (await db.InventoryItems.FindAsync(item1.Id))!.TotalQuantity.Should().Be(7);
+        (await db.InventoryItems.FindAsync(item1.Id))!.ReservedQuantity.Should().Be(3);
+
+        // 2. Payment succeeds -> Commit keeps TotalQuantity at 7, clears ReservedQuantity, writes COMMIT ledger
+        await service.CommitReservationAsync(orderId);
+
+        var committed1 = await db.InventoryItems.FindAsync(item1.Id);
+        committed1!.TotalQuantity.Should().Be(7);
+        committed1.ReservedQuantity.Should().Be(0);
+        committed1.SoldQuantity.Should().Be(3);
+
+        // 3. Buyer cancels SubOrder 1 (sku1) -> restores sku1 back to 10 without touching sku2
+        var releaseReq = new ReleaseReservationItemsRequest(
+            SubOrderId: null,
+            Reason: "BuyerCancelledSubOrder",
+            Items: new List<ReleaseReservationItem> { new(sku1, 3) });
+
+        var firstRelease = await service.ReleasePartialReservationAsync(orderId, releaseReq);
+        firstRelease.Status.Should().Be("COMMITTED_STOCK_RESTORED");
+        firstRelease.ReleasedCount.Should().Be(1);
+
+        var restored1 = await db.InventoryItems.FindAsync(item1.Id);
+        restored1!.TotalQuantity.Should().Be(10);
+        restored1.AvailableQuantity.Should().Be(10);
+        restored1.ReservedQuantity.Should().Be(0);
+        restored1.SoldQuantity.Should().Be(0);
+
+        var untouched2 = await db.InventoryItems.FindAsync(item2.Id);
+        untouched2!.TotalQuantity.Should().Be(8);
+        untouched2.SoldQuantity.Should().Be(2);
+
+        // 4. Idempotency: retrying cancel does not double-credit stock
+        var secondRelease = await service.ReleasePartialReservationAsync(orderId, releaseReq);
+        secondRelease.Status.Should().Be("ALREADY_RELEASED");
+        secondRelease.ReleasedCount.Should().Be(0);
+        (await db.InventoryItems.FindAsync(item1.Id))!.TotalQuantity.Should().Be(10);
     }
 }

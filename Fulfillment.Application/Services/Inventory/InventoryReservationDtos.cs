@@ -71,7 +71,7 @@ public sealed record ReleaseReservationItem(
     [Range(1, int.MaxValue)] int Quantity);
 
 public sealed record ReleaseReservationItemsRequest(
-    [Required] Guid SubOrderId,
+    Guid? SubOrderId,
     [Required] string Reason,
     [Required] IReadOnlyList<ReleaseReservationItem> Items);
 

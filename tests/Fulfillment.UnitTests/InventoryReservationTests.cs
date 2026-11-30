@@ -65,12 +65,14 @@ public class InventoryReservationTests : IDisposable
         response.Id.Should().NotBeEmpty();
         response.Items.Should().HaveCount(2);
 
-        // Check InventoryItems in DB: ReservedQuantity updated, AvailableQuantity updated
+        // Check InventoryItems in DB: TotalQuantity reduced, ReservedQuantity increased, AvailableQuantity synced
         var item1 = await _dbContext.InventoryItems.FirstAsync(i => i.SkuId == _sku1);
+        item1.TotalQuantity.Should().Be(7);
         item1.ReservedQuantity.Should().Be(3);
         item1.AvailableQuantity.Should().Be(7);
 
         var item2 = await _dbContext.InventoryItems.FirstAsync(i => i.SkuId == _sku2);
+        item2.TotalQuantity.Should().Be(3);
         item2.ReservedQuantity.Should().Be(2);
         item2.AvailableQuantity.Should().Be(3);
 
@@ -100,6 +102,7 @@ public class InventoryReservationTests : IDisposable
         response.Items[0].Quantity.Should().Be(5);
 
         var item = await _dbContext.InventoryItems.FirstAsync(i => i.SkuId == _sku1);
+        item.TotalQuantity.Should().Be(5);
         item.ReservedQuantity.Should().Be(5);
         item.AvailableQuantity.Should().Be(5);
     }
@@ -157,11 +160,12 @@ public class InventoryReservationTests : IDisposable
         commitResponse.Id.Should().NotBeEmpty();
         commitResponse.Items.Should().HaveCount(1);
 
-        // Total should decrease by 4, Reserved should return to 0
+        // Total stays 6 (already deducted at Hold), Reserved returns to 0, Sold increases to 4
         var item = await _dbContext.InventoryItems.FirstAsync(i => i.SkuId == _sku1);
         item.TotalQuantity.Should().Be(6);
         item.ReservedQuantity.Should().Be(0);
         item.AvailableQuantity.Should().Be(6);
+        item.SoldQuantity.Should().Be(4);
 
         // Exactly 1 COMMIT entry in ledger
         var ledgers = await _dbContext.InventoryLedgers.Where(l => l.ReferenceId == "ORD-COMMIT-1").ToListAsync();
@@ -218,8 +222,9 @@ public class InventoryReservationTests : IDisposable
         // Assert
         response.ReferenceId.Should().Be("ORD-RELEASE-1");
 
-        // Reserved quantity returns back to available
+        // Reserved quantity returns back to TotalQuantity and AvailableQuantity
         var item = await _dbContext.InventoryItems.FirstAsync(i => i.SkuId == _sku1);
+        item.TotalQuantity.Should().Be(10);
         item.ReservedQuantity.Should().Be(0);
         item.AvailableQuantity.Should().Be(10);
 
@@ -277,8 +282,9 @@ public class InventoryReservationTests : IDisposable
         // Assert
         expiredCount.Should().Be(1);
 
-        // Item hold released back to available
+        // Item hold released back to TotalQuantity and AvailableQuantity
         var itemAfter = await _dbContext.InventoryItems.FirstAsync(i => i.SkuId == _sku1);
+        itemAfter.TotalQuantity.Should().Be(10);
         itemAfter.ReservedQuantity.Should().Be(0);
         itemAfter.AvailableQuantity.Should().Be(10);
 

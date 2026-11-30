@@ -55,7 +55,7 @@ public sealed partial class InventoryAppService
                 continue;
             }
 
-            var available = item.TotalQuantity - item.ReservedQuantity;
+            var available = item.AvailableQuantity ?? item.TotalQuantity;
             if (available < req.Quantity)
             {
                 failures.Add(new ReservationItemFailure(
@@ -223,6 +223,78 @@ public sealed partial class InventoryAppService
 
         if (reservation == null)
         {
+            if (string.Equals(request.Reason, "PackageReturned", StringComparison.OrdinalIgnoreCase))
+            {
+                return new ReleaseReservationResponse(referenceId, "ALREADY_RELEASED", 0);
+            }
+
+            var committedLedgers = await _dbContext.InventoryLedgers
+                .Where(l => l.ReferenceId == referenceId && l.MovementType == InventoryMovementTypes.Commit)
+                .ToListAsync(cancellationToken);
+
+            if (committedLedgers.Count == 0)
+            {
+                return new ReleaseReservationResponse(referenceId, "ALREADY_RELEASED", 0);
+            }
+
+            var skuIdsToRestore = request.Items.Select(i => i.SkuId).Distinct().ToList();
+            var committedItems = await _dbContext.InventoryItems
+                .Where(i => skuIdsToRestore.Contains(i.SkuId))
+                .ToListAsync(cancellationToken);
+            var skuToCommittedItem = committedItems
+                .GroupBy(i => i.SkuId)
+                .ToDictionary(g => g.Key, g => g.First());
+
+            var restoredLedgers = await _dbContext.InventoryLedgers
+                .Where(l => l.ReferenceId == referenceId &&
+                            l.MovementType == InventoryMovementTypes.Return &&
+                            l.ReferenceType == "ORDER_CANCELLED_RESTORE")
+                .ToListAsync(cancellationToken);
+
+            var committedByItemId = committedLedgers
+                .GroupBy(l => l.InventoryItemId)
+                .ToDictionary(g => g.Key, g => g.Sum(x => Math.Abs(x.Quantity)));
+
+            var restoredByItemId = restoredLedgers
+                .GroupBy(l => l.InventoryItemId)
+                .ToDictionary(g => g.Key, g => g.Sum(x => Math.Max(0, x.Quantity)));
+
+            int restoredCount = 0;
+            foreach (var reqItem in request.Items)
+            {
+                if (!skuToCommittedItem.TryGetValue(reqItem.SkuId, out var invItem))
+                {
+                    continue;
+                }
+
+                var committedQty = committedByItemId.GetValueOrDefault(invItem.Id, 0);
+                var alreadyRestoredQty = restoredByItemId.GetValueOrDefault(invItem.Id, 0);
+                var remainingRestorable = Math.Max(0, committedQty - alreadyRestoredQty);
+                var qtyToRestore = Math.Min(reqItem.Quantity, remainingRestorable);
+                if (qtyToRestore <= 0)
+                {
+                    continue;
+                }
+
+                invItem.RestoreCommitted(qtyToRestore);
+                restoredByItemId[invItem.Id] = alreadyRestoredQty + qtyToRestore;
+                restoredCount++;
+
+                _dbContext.InventoryLedgers.Add(InventoryLedger.Create(
+                    invItem.Id,
+                    InventoryMovementTypes.Return,
+                    qtyToRestore,
+                    referenceType: "ORDER_CANCELLED_RESTORE",
+                    referenceId: referenceId,
+                    note: $"Restored {qtyToRestore} for cancelled order {referenceId} ({request.Reason})"));
+            }
+
+            if (restoredCount > 0)
+            {
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                return new ReleaseReservationResponse(referenceId, "COMMITTED_STOCK_RESTORED", restoredCount);
+            }
+
             return new ReleaseReservationResponse(referenceId, "ALREADY_RELEASED", 0);
         }
 

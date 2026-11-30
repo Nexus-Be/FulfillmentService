@@ -17,7 +17,7 @@ public class InventoryItem : BaseEntity<Guid>
     public bool IsLowStockAlertEnabled { get; set; } = true;
     public DateTimeOffset LastMovementAt { get; set; } = DateTimeOffset.UtcNow;
 
-    public bool IsLowStock => IsLowStockAlertEnabled && (AvailableQuantity ?? (TotalQuantity - ReservedQuantity)) <= MinStockThreshold;
+    public bool IsLowStock => IsLowStockAlertEnabled && (AvailableQuantity ?? TotalQuantity) <= MinStockThreshold;
 
     // Navigation
     public Warehouse? Warehouse { get; set; }
@@ -50,13 +50,8 @@ public class InventoryItem : BaseEntity<Guid>
             throw new BusinessRuleValidationException("Total quantity cannot be negative.");
         }
 
-        if (newTotal < ReservedQuantity)
-        {
-            throw new BusinessRuleValidationException("Total quantity cannot be less than reserved quantity.");
-        }
-
         TotalQuantity = newTotal;
-        AvailableQuantity = TotalQuantity - ReservedQuantity;
+        AvailableQuantity = TotalQuantity;
         LastMovementAt = DateTimeOffset.UtcNow;
         UpdatedAt = DateTimeOffset.UtcNow;
     }
@@ -68,14 +63,15 @@ public class InventoryItem : BaseEntity<Guid>
             throw new BusinessRuleValidationException("Quantity to hold must be greater than zero.");
         }
 
-        var available = TotalQuantity - ReservedQuantity;
+        var available = AvailableQuantity ?? TotalQuantity;
         if (available < quantity)
         {
             throw new InsufficientInventoryException(SkuId, quantity, available);
         }
 
+        TotalQuantity -= quantity;
         ReservedQuantity += quantity;
-        AvailableQuantity = TotalQuantity - ReservedQuantity;
+        AvailableQuantity = TotalQuantity;
         UpdatedAt = DateTimeOffset.UtcNow;
     }
 
@@ -91,9 +87,9 @@ public class InventoryItem : BaseEntity<Guid>
             throw new BusinessRuleValidationException("Reserved quantity is insufficient to commit.");
         }
 
-        TotalQuantity -= quantity;
+        // TotalQuantity was already reduced when the hold was placed; committing converts the hold into sold movement.
         ReservedQuantity -= quantity;
-        AvailableQuantity = TotalQuantity - ReservedQuantity;
+        AvailableQuantity = TotalQuantity;
         SoldQuantity += quantity;
         LastMovementAt = DateTimeOffset.UtcNow;
         UpdatedAt = DateTimeOffset.UtcNow;
@@ -112,7 +108,22 @@ public class InventoryItem : BaseEntity<Guid>
         }
 
         ReservedQuantity -= quantity;
-        AvailableQuantity = TotalQuantity - ReservedQuantity;
+        TotalQuantity += quantity;
+        AvailableQuantity = TotalQuantity;
+        UpdatedAt = DateTimeOffset.UtcNow;
+    }
+
+    public void RestoreCommitted(int quantity)
+    {
+        if (quantity <= 0)
+        {
+            throw new BusinessRuleValidationException("Quantity to restore must be greater than zero.");
+        }
+
+        TotalQuantity += quantity;
+        AvailableQuantity = TotalQuantity;
+        SoldQuantity = Math.Max(0, SoldQuantity - quantity);
+        LastMovementAt = DateTimeOffset.UtcNow;
         UpdatedAt = DateTimeOffset.UtcNow;
     }
 }

@@ -35,7 +35,7 @@ public sealed partial class InventoryAppService : IInventoryAppService
             item.WarehouseId,
             item.TotalQuantity,
             item.ReservedQuantity,
-            item.AvailableQuantity ?? (item.TotalQuantity - item.ReservedQuantity),
+            item.AvailableQuantity ?? item.TotalQuantity,
             item.UpdatedAt,
             item.SoldQuantity,
             item.MinStockThreshold,
