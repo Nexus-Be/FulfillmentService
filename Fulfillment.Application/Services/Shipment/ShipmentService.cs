@@ -201,7 +201,9 @@ public sealed class ShipmentService : IShipmentService
                 new CarrierFeeCalculationRequest(
                     FromAddress: fromAddress,
                     ToAddress: toAddress,
-                    TotalWeightInGrams: request.WeightInGrams > 0 ? request.WeightInGrams : 500),
+                    TotalWeightInGrams: request.WeightInGrams > 0 ? request.WeightInGrams : 500,
+                    ValidateDestination: request.ValidateDestination,
+                    ShopId: warehouse?.GhnShopId),
                 cancellationToken);
 
             return new ShippingQuoteResponse(
@@ -238,6 +240,11 @@ public sealed class ShipmentService : IShipmentService
     /// </summary>
     internal static BusinessRuleValidationException MapQuoteFailure(CarrierIntegrationException ex)
     {
+        if (ex.ErrorCode == "SHIPPING_DESTINATION_UNSUPPORTED")
+        {
+            return new BusinessRuleValidationException(ex.ErrorCode, ex.Message, 400);
+        }
+
         if (ex.ErrorCode is "MISSING_TOKEN")
         {
             return new BusinessRuleValidationException("SHIPPING_CARRIER_NOT_CONFIGURED", "The shipping carrier is not configured.", 503);

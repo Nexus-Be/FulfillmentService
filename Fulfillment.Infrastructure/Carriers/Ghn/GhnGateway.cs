@@ -101,7 +101,12 @@ public class GhnGateway : ICarrierGateway
 
         try
         {
-            var response = await _httpClient.PostAsJsonAsync(
+            if (request.ValidateDestination)
+            {
+                await CheckDestinationAsync(request, ghnRequest, cancellationToken);
+            }
+
+            using var response = await _httpClient.PostAsJsonAsync(
                 "/shiip/public-api/v2/shipping-order/fee",
                 ghnRequest,
                 cancellationToken);
@@ -109,6 +114,10 @@ public class GhnGateway : ICarrierGateway
             if (!response.IsSuccessStatusCode)
             {
                 var errorText = await response.Content.ReadAsStringAsync(cancellationToken);
+                if (request.ValidateDestination && response.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.UnprocessableEntity)
+                {
+                    CheckDestinationError(ReadGhnError(errorText));
+                }
                 _logger.LogWarning("GHN CalculateFee failed with status {StatusCode}: {ErrorText}. Using fallback fee of 31,000 VND.", response.StatusCode, errorText);
 
                 return new CarrierFeeCalculationResult(
@@ -121,6 +130,10 @@ public class GhnGateway : ICarrierGateway
 
             if (ghnResponse == null || ghnResponse.Code != 200 || ghnResponse.Data == null)
             {
+                if (request.ValidateDestination)
+                {
+                    CheckDestinationError(ghnResponse?.Message);
+                }
                 var errMessage = ghnResponse?.Message ?? ghnResponse?.CodeMessage ?? "Unknown error from GHN.";
                 _logger.LogWarning("GHN fee error code {Code}: {Message}. Using fallback fee of 31,000 VND.", ghnResponse?.Code, errMessage);
                 return new CarrierFeeCalculationResult(
@@ -150,13 +163,90 @@ public class GhnGateway : ICarrierGateway
                 ExpectedDeliveryTime: DateTimeOffset.UtcNow.AddDays(2),
                 ServiceCode: serviceTypeId == 5 ? "GHN_HEAVY" : "GHN_DEFAULT");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not CarrierIntegrationException and not OperationCanceledException)
         {
             _logger.LogWarning(ex, "GHN CalculateFee encountered unexpected error. Using fallback fee of 31,000 VND.");
             return new CarrierFeeCalculationResult(
                 TotalFee: DefaultFallbackShippingFee,
                 ExpectedDeliveryTime: DateTimeOffset.UtcNow.AddDays(2),
                 ServiceCode: serviceTypeId == 5 ? "GHN_HEAVY" : "GHN_DEFAULT");
+        }
+    }
+
+    private async Task CheckDestinationAsync(
+        CarrierFeeCalculationRequest request, GhnFeeCalculationRequest fee, CancellationToken cancellationToken)
+    {
+        // Preview verifies the delivery codes for the same GHN shop used at shipment creation.
+        // The quote only needs to verify the codes, so no buyer contact details are sent.
+        var preview = new GhnCreateOrderRequest
+        {
+            ToName = "Người nhận",
+            ToPhone = "0987654321",
+            ToAddress = "Địa chỉ giao hàng",
+            ToDistrictId = fee.ToDistrictId,
+            ToWardCode = fee.ToWardCode,
+            FromDistrictId = fee.FromDistrictId,
+            FromWardCode = request.FromAddress.WardCode,
+            ServiceTypeId = fee.ServiceTypeId,
+            Weight = fee.Weight,
+            Length = fee.Length,
+            Width = fee.Width,
+            Height = fee.Height,
+            Items = new List<GhnItemDto> { new() { Name = "Package", Quantity = 1, Weight = fee.Weight } }
+        };
+
+        using var message = new HttpRequestMessage(HttpMethod.Post, "/shiip/public-api/v2/shipping-order/preview")
+        {
+            Content = JsonContent.Create(preview)
+        };
+        if (request.ShopId is { } shopId)
+        {
+            message.Headers.Add("ShopId", shopId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        using var previewTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        previewTimeout.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            using var response = await _httpClient.SendAsync(message, previewTimeout.Token);
+            if (response.IsSuccessStatusCode ||
+                response.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.UnprocessableEntity)
+            {
+                CheckDestinationError(ReadGhnError(await response.Content.ReadAsStringAsync(previewTimeout.Token)));
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning("GHN shipment preview timed out. Continuing with fee calculation.");
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(ex, "GHN shipment preview is unavailable. Continuing with fee calculation.");
+        }
+    }
+
+    private static string? ReadGhnError(string body)
+    {
+        try
+        {
+            var response = JsonSerializer.Deserialize<GhnApiResponse<JsonElement>>(body);
+            return response is { Code: not 200 } ? response.Message : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void CheckDestinationError(string? message)
+    {
+        if (message is not null && message.Contains("to_ward_code", StringComparison.OrdinalIgnoreCase) &&
+            (message.Contains("mã phường/xã cũ", StringComparison.OrdinalIgnoreCase) ||
+             message.Contains("legacy", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new CarrierIntegrationException(
+                "The carrier does not accept the selected delivery ward. Choose a current delivery address.",
+                CarrierCode, "SHIPPING_DESTINATION_UNSUPPORTED");
         }
     }
 

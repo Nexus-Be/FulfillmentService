@@ -31,7 +31,9 @@ public sealed record CarrierFeeCalculationRequest(
     int? WidthCm = null,
     int? HeightCm = null,
     decimal CodAmount = 0,
-    IReadOnlyList<ShippingParcelItem>? Items = null);
+    IReadOnlyList<ShippingParcelItem>? Items = null,
+    bool ValidateDestination = false,
+    int? ShopId = null);
 
 public sealed record CarrierFeeCalculationResult(
     decimal TotalFee,

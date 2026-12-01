@@ -31,6 +31,60 @@ public class GhnGatewayFeeFallbackTests
             handlerFunc(request, cancellationToken);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Checkout_quote_rejects_the_legacy_ward_from_preview_or_fee(bool previewRejects)
+    {
+        const string rejection = """
+            {"code":400,"message":"Tài khoản không sử dụng được mã phường/xã cũ (to_ward_code=180402).","code_message":"USER_ERR_COMMON"}
+            """;
+        var baseUrl = new Uri("https://dev-online-gateway.ghn.vn");
+        var options = Options.Create(new GhnOptions { Token = "test", BaseUrl = baseUrl.ToString(), ShopId = "12" });
+        var attempts = 0;
+        using var http = new HttpClient(new DelegatingHandlerStub(async (message, ct) =>
+        {
+            attempts++;
+            var isPreview = attempts == 1;
+            message.RequestUri!.AbsolutePath.Should().EndWith(isPreview ? "/preview" : "/fee");
+            using var payload = JsonDocument.Parse(await message.Content!.ReadAsStringAsync(ct));
+            payload.RootElement.GetProperty("to_ward_code").GetString().Should().Be("180402");
+            if (isPreview)
+            {
+                message.Headers.GetValues("ShopId").Should().ContainSingle().Which.Should().Be("42");
+                payload.RootElement.GetProperty("to_phone").GetString().Should().NotBe("0909876543");
+            }
+            return isPreview && !previewRejects
+                ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                : new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(rejection) };
+        })) { BaseAddress = baseUrl };
+        var gateway = new GhnGateway(options, NullLogger<GhnGateway>.Instance, http);
+        var request = CreateRequest();
+        request = request with { ValidateDestination = true, ShopId = 42, ToAddress = request.ToAddress with { WardCode = "180402" } };
+
+        var error = await Assert.ThrowsAsync<Fulfillment.Application.Exceptions.CarrierIntegrationException>(() => gateway.CalculateFeeAsync(request));
+        error.ErrorCode.Should().Be("SHIPPING_DESTINATION_UNSUPPORTED");
+        attempts.Should().Be(previewRejects ? 1 : 2);
+    }
+
+    [Fact]
+    public async Task Checkout_quote_keeps_the_fee_fallback_when_preview_and_fee_are_unavailable()
+    {
+        var options = Options.Create(new GhnOptions { Token = "test", BaseUrl = "https://dev-online-gateway.ghn.vn" });
+        var attempts = 0;
+        using var http = new HttpClient(new DelegatingHandlerStub((_, _) =>
+        {
+            attempts++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        }));
+        var gateway = new GhnGateway(options, NullLogger<GhnGateway>.Instance, http);
+
+        var result = await gateway.CalculateFeeAsync(CreateRequest() with { ValidateDestination = true });
+
+        result.TotalFee.Should().Be(31000m);
+        attempts.Should().Be(2);
+    }
+
     [Fact]
     public async Task CalculateFeeAsync_WhenTokenIsMissing_ReturnsDefault31kFallback()
     {

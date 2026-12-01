@@ -17,7 +17,8 @@ public sealed record ShopShippingQuoteRequest(
     [Required] string ToWardCode,
     [Range(1, int.MaxValue)] int WeightInGrams,
     IReadOnlyList<ShippingQuoteItem>? Items = null,
-    string? CarrierCode = null);
+    string? CarrierCode = null,
+    bool ValidateDestination = false);
 
 public sealed record ShippingQuoteResponse(
     decimal Fee,

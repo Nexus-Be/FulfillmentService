@@ -46,3 +46,13 @@ Tinh toan chi phi van chuyen uoc tinh dua tren trong luong goi hang va dia chi 3
 ## 5. Phan hoi loi
 - **400 Bad Request (`VAL_INVALID_INPUT`)**: Thieu `toDistrictId` hoac `toWardCode`.
 - **400 Bad Request (`INVALID_FROM_DISTRICT`)**: Khong xac dinh duoc quan huyen kho gui hang.
+
+
+## Checkout destination validation
+
+The existing internal quote route accepts the optional boolean `validateDestination` (default `false`).
+For a GHN checkout quote, Fulfillment checks the destination codes using GHN's non-mutating shipment preview with the seller warehouse's shop ID.
+The preview uses placeholder recipient details. It does not create a shipment.
+An explicit GHN rejection of the destination's legacy ward code returns HTTP 400 `SHIPPING_DESTINATION_UNSUPPORTED` with the message "The carrier does not accept the selected delivery ward. Choose a current delivery address."
+An unavailable preview still allows normal fee calculation. Temporary fee failures retain the 31,000 VND fallback.
+The simulator does not call GHN.
