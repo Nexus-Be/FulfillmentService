@@ -152,7 +152,7 @@ public sealed class NotificationClientTests
         using var doc = JsonDocument.Parse(mockHandler.LastRequestBody!);
         var root = doc.RootElement;
         root.GetProperty("userId").GetGuid().Should().Be(buyerId);
-        root.GetProperty("notificationType").GetString().Should().Be("OrderCompleted");
+        root.GetProperty("notificationType").GetString().Should().Be("OrderShipped");
         root.GetProperty("title").GetString().Should().Contain("Delivered");
         root.GetProperty("body").GetString().Should().Contain("GHN_TRACK_123");
         using var metaDoc = JsonDocument.Parse(root.GetProperty("payload").GetString()!);

@@ -118,9 +118,7 @@ public sealed class NotificationClient : INotificationClient
                 occurredAt = request.OccurredAt
             });
 
-            var notificationType = string.Equals(request.Status, "Delivered", StringComparison.OrdinalIgnoreCase)
-                ? "OrderCompleted"
-                : "OrderShipped";
+            const string notificationType = "OrderShipped";
 
             var title = $"Shipment update: {request.Status}";
             var body = string.IsNullOrWhiteSpace(request.Note)
